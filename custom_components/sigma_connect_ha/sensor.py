@@ -186,8 +186,10 @@ class PartitionSensor(SigmaSensor):
         data = self.coordinator.data or {}
         if self.partition == "2":
             data = data.get("partition_2")
-        if getattr(self.coordinator, "native_tcp", False) is True and self._attr_name in ("Sigma Battery Voltage", "Sigma AC Power"):
-            return False
+        if getattr(self.coordinator, "native_tcp", False) is True:
+            key = {"Sigma Battery Voltage": "battery_volt", "Sigma AC Power": "ac_power"}.get(self._attr_name)
+            if key is not None:
+                return (self.coordinator.data or {}).get(key) is not None
         return (super().available and data is not None and data.get("available", True)
                 and (not self._requires_zones or data.get("zones_available", True)))
 
