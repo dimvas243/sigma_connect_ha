@@ -1,6 +1,8 @@
 # custom_components/sigma_connect_ha/sensor.py
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
+from homeassistant.helpers.entity import EntityCategory
+from homeassistant.const import UnitOfTime
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.const import UnitOfElectricPotential
 
@@ -143,6 +145,13 @@ async def _async_setup_partition_sensors(hass, entry, async_add_entities):
                     lambda d, zid=zid, key=key: next(
                         (z.get(key) for z in (d.get("partition_2") or {}).get("zones", [])
                          if z["zone"] == zid), None), partition="2", requires_zones=True))
+    if getattr(coordinator, "native_tcp", False) is True:
+        sensors.extend(TcpDiagnosticSensor(coordinator, entry, *args) for args in (
+            ("latency_ms", "TCP response latency", SensorDeviceClass.DURATION, UnitOfTime.MILLISECONDS, SensorStateClass.MEASUREMENT),
+            ("last_success", "TCP last successful poll", SensorDeviceClass.TIMESTAMP, None, None),
+            ("failures", "TCP poll failures", None, None, SensorStateClass.TOTAL_INCREASING),
+            ("recoveries", "TCP recoveries", None, None, SensorStateClass.TOTAL_INCREASING),
+        ))
     async_add_entities(sensors)
 
 
@@ -181,3 +190,29 @@ class PartitionSensor(SigmaSensor):
             return False
         return (super().available and data is not None and data.get("available", True)
                 and (not self._requires_zones or data.get("zones_available", True)))
+
+
+class TcpDiagnosticSensor(CoordinatorEntity, SensorEntity):
+    """Local polling statistics remain readable during panel outages."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator, entry, key, name, device_class, unit, state_class):
+        super().__init__(coordinator)
+        self.entry = entry
+        self.key = key
+        self._attr_name = name
+        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_tcp_{key}"
+        self._attr_device_class = device_class
+        self._attr_native_unit_of_measurement = unit
+        self._attr_state_class = state_class
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data or {}).get("tcp_diagnostics", {}).get(self.key)
+
+    @property
+    def device_info(self):
+        from .tcp_entity import panel_device_info
+        return panel_device_info(self.coordinator, self.entry)
