@@ -33,6 +33,28 @@ P1 = STATUS.replace("00,07,7F,C8", "01,F8,00,3F").replace(
 
 
 class ParserTests(unittest.TestCase):
+    def test_hardware_partition_states(self):
+        for raw, expected in (("00", "disarmed"), ("08", "armed_away"), ("0E", "armed_home")):
+            for selected in (1, 2):
+                fixture = P1 if selected == 1 else STATUS
+                status = tcp.parse_status(fixture.replace("PART=00,00,00,00", f"PART=00,{raw},00,00").splitlines())
+                self.assertEqual(status.partition_states, {1: "disarmed", 2: expected})
+
+    def test_all_partition_state_bytes(self):
+        for value in range(256):
+            high, low = divmod(value, 16)
+            expected = (
+                "triggered" if high in (2, 3, 6, 7, 10, 11, 14, 15)
+                else "disarmed" if low in (0, 1)
+                else "armed_away" if low in (2, 3, 6, 7, 8, 9)
+                else "armed_home"
+            )
+            self.assertEqual(tcp.decode_partition_state(value), expected)
+
+    def test_missing_partition_byte(self):
+        with self.assertRaises(tcp.TcpProtocolError):
+            tcp.parse_status(STATUS.replace("PART=00,00,00,00", "PART=00").splitlines())
+
     def test_mask_and_shared_zone(self):
         p2 = tcp.parse_status(STATUS.splitlines())
         p1 = tcp.parse_status(P1.splitlines())
