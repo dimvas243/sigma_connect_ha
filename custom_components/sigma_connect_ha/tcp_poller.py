@@ -61,7 +61,7 @@ class TcpPoller:
         self.busy_min = busy_min
         self._running = False
 
-    async def updates(self) -> AsyncIterator[PollUpdate]:
+    async def updates(self, *, connected_status: PanelStatus | None = None) -> AsyncIterator[PollUpdate]:
         """Yield fresh samples immediately; close on exit or cancellation.
 
         Consumers must close the iterator (e.g. with contextlib.aclosing).
@@ -73,8 +73,10 @@ class TcpPoller:
         self._running = True
         loop = asyncio.get_running_loop()
         delay = self.backoff_initial
-        connected = False
+        connected = connected_status is not None
         try:
+            if connected_status is not None and not set(self.partitions) <= set(connected_status.partitions):
+                raise ValueError("Configured partition not advertised")
             while True:
                 try:
                     if not connected:
