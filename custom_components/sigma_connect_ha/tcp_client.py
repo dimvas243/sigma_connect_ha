@@ -34,6 +34,20 @@ def _mask(value: str) -> int:
     return int.from_bytes(_bytes(value), "big")
 
 
+def decode_partition_state(value: int) -> str:
+    """Classify a partition byte using observed S-Mobile protocol semantics."""
+    if type(value) is not int or not 0 <= value <= 255:
+        raise ValueError("Partition state must be a byte")
+    if value & 0x20:
+        return "triggered"
+    mode = value & 0x0F
+    if mode in (0, 1):
+        return "disarmed"
+    if mode in (2, 3, 6, 7, 8, 9):
+        return "armed_away"
+    return "armed_home"
+
+
 @dataclass(frozen=True)
 class ZoneState:
     number: int
@@ -48,6 +62,11 @@ class PanelStatus:
     partition_bytes: tuple[int, ...]
     zones: tuple[ZoneState, ...]
     fields: dict[str, str]
+
+    @property
+    def partition_states(self) -> dict[int, str]:
+        """Decode advertised partitions only, in wire order."""
+        return {p: decode_partition_state(self.partition_bytes[p - 1]) for p in self.partitions}
 
 
 def parse_status(lines: list[str]) -> PanelStatus:
@@ -84,7 +103,10 @@ def parse_status(lines: list[str]) -> PanelStatus:
         ZoneState(i + 1, bool(opened & (1 << i)), bool(bypassed & (1 << i)))
         for i in range(configured.bit_length()) if configured & (1 << i)
     )
-    return PanelStatus(partition, partitions, tuple(_bytes(fields["PART"])), zones, fields)
+    partition_bytes = tuple(_bytes(fields["PART"]))
+    if max(partitions) > len(partition_bytes):
+        raise TcpProtocolError("Missing advertised partition state")
+    return PanelStatus(partition, partitions, partition_bytes, zones, fields)
 
 
 def parse_zone_names(lines: list[str]) -> dict[int, str]:
