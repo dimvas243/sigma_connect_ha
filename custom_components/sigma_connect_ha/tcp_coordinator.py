@@ -50,9 +50,12 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                or entry.data.get(CONF_PASSWORD, "")).strip()
         second = entry.options.get(CONF_PARTITION_2_PIN, entry.data.get(CONF_PARTITION_2_PIN, "")).strip()
         if second and second != pin:
-            raise ConfigEntryNotReady("Native TCP currently requires a shared PIN")
+            raise ConfigEntryNotReady("Native TCP currently requires a shared PIN; disable TCP or correct the options")
         self.pin = pin
-        self.client = SigmaTcpClient(sanitize_host(entry.data[CONF_HOST]), pin)
+        try:
+            self.client = SigmaTcpClient(sanitize_host(entry.data[CONF_HOST]), pin)
+        except ValueError as exc:
+            raise ConfigEntryAuthFailed("Native TCP requires a numeric keypad PIN") from exc
         self.partition_ids = ()
         self._names = {}
         self._parts = {}
@@ -70,7 +73,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             self.partition_ids = tuple(str(p) for p in initial.partitions)
             for p in initial.partitions:
                 self._names[p] = await self.client.zone_names(p)
-            self._updates = TcpPoller(self.client, initial.partitions).updates()
+            self._updates = TcpPoller(self.client, initial.partitions).updates(connected_status=initial)
             for p in initial.partitions:
                 update = await anext(self._updates)
                 if update.error == "authentication":
@@ -110,6 +113,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
 
     def _accept(self, status):
         self._parts[status.partition] = adapt_status(status, self._names[status.partition])
+        # Shared zones have global bypass state but other samples may be stale.
+        # Refresh other partitions through the next regular poll, not assumptions.
         self._publish()
 
     async def _consume(self):
@@ -122,7 +127,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                         self._accept(update.status)
         except TcpAuthenticationError:
             self._unavailable()
-            self.entry.async_start_reauth(self.hass)
+            _LOGGER.error("Native TCP authentication rejected; correct the PIN in options and reload")
         except asyncio.CancelledError:
             raise
         except Exception:
