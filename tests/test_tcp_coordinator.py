@@ -82,44 +82,111 @@ async def test_unsupported_partition_closes_client(native):
 
 
 @pytest.mark.asyncio
-async def test_power_failure_and_recovery_independent_of_tcp(native, monkeypatch):
+async def test_power_failure_and_recovery_with_serialized_handoff(native, monkeypatch):
     c = native
-    await c.async_start()
+    c.http_power_enabled = True
+    wire = []
+    c.client.connect.side_effect = lambda: (wire.append("connect"), sample(2))[1]
+    c.client.close.side_effect = lambda: wire.append("close")
+    c.client.status.side_effect = lambda p: (wire.append(f"poll{p}"), sample(p))[1]
     reads = iter([{"battery_volt": 13.5, "ac_power": False}, OSError("offline"), {"battery_volt": 13.8, "ac_power": True}])
-    received = asyncio.Queue()
-    original_publish = c._publish
-
-    def publish():
-        original_publish()
-        received.put_nowait(dict(c.data))
 
     def read(*args):
+        assert wire[-1] == "close"
+        assert not c.data["available"]
+        assert not c.data["tcp_diagnostics"]["connected"]
+        wire.append("http")
         value = next(reads)
         if isinstance(value, Exception):
             raise value
         return value
 
     monkeypatch.setattr(mod, "read_http_power", read)
-    monkeypatch.setattr(mod, "POWER_INTERVAL", 0.01)
-    c._publish = publish
-    c._power_task = asyncio.create_task(c._consume_power())
+    await c.async_start()
     try:
-        first = await asyncio.wait_for(received.get(), 1)
-        assert first["ac_power"] is False
-        assert first["battery_volt"] == 13.5
-        c._accept(sample(1))
-        assert c.data["battery_volt"] == 13.5
-        await received.get()  # TCP publication
-        failed = await asyncio.wait_for(received.get(), 1)
-        assert failed["battery_volt"] is None
-        assert failed["available"] and failed["tcp_diagnostics"]["connected"]
-        recovered = await asyncio.wait_for(received.get(), 1)
-        assert recovered["battery_volt"] == 13.8
-        assert recovered["ac_power"] is True
-        assert recovered["tcp_diagnostics"]["failures"] == 0
+        for battery, ac in ((13.5, False), (None, None), (13.8, True)):
+            c._next_power_at = 0
+            wire.clear()
+            # Resume the suspended poller: handoff then full fresh sweep.
+            for p in (1, 2):
+                update = await asyncio.wait_for(anext(c._updates), 1)
+                assert update.status.partition == p
+                c.diagnostics.success(p, update.elapsed_ms)
+                c._accept(update.status)
+            assert wire == ["close", "http", "connect", "poll1", "poll2"]
+            assert c.data["available"]
+            assert c.data["tcp_diagnostics"]["connected"]
+            assert c.data["battery_volt"] == battery
+            assert c.data["ac_power"] is ac
+            assert c.data["tcp_diagnostics"]["failures"] == 0
+            assert c.data["tcp_diagnostics"]["recoveries"] == 0
+        assert not await c._maybe_read_power()  # Not yet due.
     finally:
         await c.async_stop()
-    assert c._power_task is None
+
+
+@pytest.mark.asyncio
+async def test_power_handoff_waits_for_action_and_blocks_history(native, monkeypatch):
+    c = native
+    c.http_power_enabled = True
+    await c.async_start()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def executor(*args):
+        entered.set()
+        await release.wait()
+        return {"battery_volt": 13.5, "ac_power": True}
+
+    c.hass.async_add_executor_job = executor
+    async with c._action_lock:
+        handoff = asyncio.create_task(c._maybe_read_power())
+        await asyncio.sleep(0)
+        assert not entered.is_set()
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        history = asyncio.create_task(c.async_history(1, "events"))
+        await asyncio.sleep(0)
+        assert not history.done()
+        release.set()
+        assert await handoff
+        with pytest.raises(HomeAssistantError):
+            await history
+        c.client.history.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.gather(handoff, return_exceptions=True)
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_http_handoff_waits_for_executor_cleanup(native):
+    c = native
+    c.http_power_enabled = True
+    await c.async_start()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def executor(*args):
+        entered.set()
+        await release.wait()
+        return {"battery_volt": 13.5, "ac_power": True}
+
+    c.hass.async_add_executor_job = executor
+    task = asyncio.create_task(c._maybe_read_power())
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert c.client.connect.await_count == 1
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await c.async_stop()
 
 
 @pytest.mark.asyncio
@@ -184,8 +251,9 @@ async def test_background_tasks_require_explicit_http_opt_in(native, enabled):
     try:
         c.async_begin_polling()
         c.async_begin_polling()
-        assert scheduled == (["Sigma native TCP polling", "Sigma HTTP power polling"] if enabled else ["Sigma native TCP polling"])
-        assert (c._power_task is not None) == enabled
+        assert scheduled == ["Sigma native TCP polling"]
+        if not enabled:
+            assert not await c._maybe_read_power()
     finally:
         await c.async_stop()
 
