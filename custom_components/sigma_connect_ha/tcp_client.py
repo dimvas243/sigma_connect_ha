@@ -9,6 +9,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date
 import re
+import math
 
 
 class TcpProtocolError(Exception):
@@ -17,6 +18,14 @@ class TcpProtocolError(Exception):
 
 class TcpBusyError(TcpProtocolError):
     """Panel is occupied by another client."""
+
+
+class TcpCommandRejected(TcpProtocolError):
+    """Panel explicitly rejected a control operation."""
+
+
+class TcpCommandUncertain(TcpProtocolError):
+    """Command may have executed; inspect state before another attempt."""
 
 
 class TcpAuthenticationError(TcpProtocolError):
@@ -126,17 +135,22 @@ def parse_zone_names(lines: list[str]) -> dict[int, str]:
 
 
 class SigmaTcpClient:
-    """Serialized, persistent async read-only session.
+    """Serialized persistent async session with explicit verified controls.
 
     No automatic authentication retries. The caller owns reconnect policy.
     After any interrupted transaction the connection is discarded.
     """
 
-    def __init__(self, host: str, pin: str, port: int = 5052, timeout: float = 10):
+    def __init__(self, host: str, pin: str, port: int = 5052, timeout: float = 10,
+                 *, status_timeout: float | None = None, command_timeout: float = 15):
         if not pin or not pin.isascii() or not pin.isdigit():
             raise ValueError("PIN must contain ASCII digits")
-        if timeout <= 0:
-            raise ValueError("Timeout must be positive")
+        status_timeout = min(timeout, 5) if status_timeout is None else status_timeout
+        if not all(math.isfinite(v) and v > 0 for v in (timeout, status_timeout, command_timeout)):
+            raise ValueError("Timeouts must be positive and finite")
+        self.status_timeout = status_timeout
+        self.command_timeout = command_timeout
+        self._auth_rejected = False
         self.host, self.port, self.timeout = host, port, timeout
         self._pin = pin
         self._reader = None
@@ -169,9 +183,13 @@ class SigmaTcpClient:
         if line.startswith("ERROR:"):
             reason = line.casefold()
             if any(word in reason for word in ("acces denied", "access denied", "security code", "blocked")):
+                self._auth_rejected = True
                 raise TcpAuthenticationError("Panel rejected access")
             if "busy" in reason:
                 raise TcpBusyError("Panel busy")
+            for message in ("open zones", "is armed", "is disarmed"):
+                if message in reason:
+                    raise TcpCommandRejected(message)
             raise TcpProtocolError("Panel returned an error")
         return line
 
@@ -206,6 +224,8 @@ class SigmaTcpClient:
         return parse_status(await self._frame("PARMASK=", "THERM="))
 
     async def _connect(self) -> PanelStatus:
+        if self._auth_rejected:
+            raise TcpAuthenticationError("Authentication previously rejected; recreate client")
         await self._close()
         self._reader, self._writer = await asyncio.open_connection(
             self.host, self.port, limit=16384
@@ -220,10 +240,10 @@ class SigmaTcpClient:
         await self._send("code=" + self._pin)
         return await self._status()
 
-    async def _transaction(self, operation):
+    async def _transaction(self, operation, timeout=None):
         async with self._lock:
             try:
-                return await asyncio.wait_for(operation(), self.timeout)
+                return await asyncio.wait_for(operation(), self.timeout if timeout is None else timeout)
             except BaseException:
                 await self._close()
                 raise
@@ -247,7 +267,7 @@ class SigmaTcpClient:
                 raise TcpProtocolError("Panel returned wrong partition")
             return result
 
-        return await self._transaction(request)
+        return await self._transaction(request, self.status_timeout)
 
     async def zone_names(self, partition: int) -> dict[int, str]:
         self._validate_partition(partition)
@@ -272,3 +292,65 @@ class SigmaTcpClient:
             return line[7:].strip()
 
         return await self._transaction(request)
+
+    async def _control(self, partition, command, verified, *, zone=None):
+        """Send at most once, then independently read and verify state.
+
+        Selection and verification share the same transaction lock as polling.
+        Do not reconnect or replay automatically after an uncertain outcome.
+        """
+        self._validate_partition(partition)
+        sent = False
+
+        async def request():
+            nonlocal sent
+            await self._send(f"partition={partition}")
+            before = await self._status()
+            if before.partition != partition:
+                raise TcpProtocolError("Panel returned wrong partition")
+            if zone is not None and not any(z.number == zone for z in before.zones):
+                raise ValueError("Zone is not configured in this partition")
+            if verified(before):
+                return before
+            sent = True
+            await self._send(command)
+            reply = await self._status()
+            if partition not in reply.partitions:
+                raise TcpProtocolError("Command response missing partition")
+            await self._send(f"partition={partition}")
+            after = await self._status()
+            if after.partition != partition or not verified(after):
+                raise TcpCommandUncertain("Requested state not verified")
+            return after
+
+        try:
+            return await self._transaction(request, self.command_timeout)
+        except (TcpAuthenticationError, TcpCommandRejected, TcpBusyError):
+            raise
+        except (TcpProtocolError, OSError, TimeoutError) as exc:
+            if sent:
+                raise TcpCommandUncertain("Command outcome unknown; refresh before retry") from exc
+            raise
+
+    async def set_alarm_state(self, partition: int, state: str) -> PanelStatus:
+        """Request an explicit partition state; never arm all partitions."""
+        commands = {"armed_away": "arm", "armed_home": "home", "disarmed": "disarm"}
+        if state not in commands:
+            raise ValueError("Unsupported alarm state")
+        self._validate_partition(partition)
+        return await self._control(
+            partition, f"{commands[state]}={partition}",
+            lambda status: status.partition_states.get(partition) == state,
+        )
+
+    async def set_zone_bypass(self, partition: int, zone: int, bypassed: bool) -> PanelStatus:
+        """Set one configured zone bypass using the selected partition."""
+        if type(zone) is not int or not 1 <= zone <= 80 or type(bypassed) is not bool:
+            raise ValueError("Invalid zone or bypass state")
+        self._validate_partition(partition)
+        command = "bypass_on" if bypassed else "bypass_off"
+        return await self._control(
+            partition, f"{command}={zone}",
+            lambda status: any(z.number == zone and z.bypassed == bypassed for z in status.zones),
+            zone=zone,
+        )
