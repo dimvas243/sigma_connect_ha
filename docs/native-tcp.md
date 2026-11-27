@@ -1,6 +1,6 @@
 # Experimental native IXION TCP transport
 
-This is a standalone read-only client, not yet wired into Home Assistant. The existing HTTP integration and configuration remain unchanged.
+Native TCP is an experimental opt-in Home Assistant transport. HTTP remains the default.
 
 ## Observed on AEOLUS firmware 10.3
 
@@ -17,7 +17,7 @@ This is a standalone read-only client, not yet wired into Home Assistant. The ex
 
 The client uses asyncio streams, serializes transactions, closes the connection on timeout, cancellation or invalid response, and never automatically retries authentication. It does not log raw replies, PINs or hardware identifiers.
 
-The current status framing assumes a PARMASK start and a complete THERM final line, as observed on firmware 10.3. Other firmware, optional alarm fields appearing after THERM, alternate encodings, unexpected unsolicited frames and multi-PIN sessions require further validation. Partition state bytes are deliberately not interpreted yet. No alarm controls, history queries or Home Assistant configuration changes are implemented. The separate TcpPoller implements reconnect scheduling for a single authorized PIN.
+The current status framing assumes a PARMASK start and a complete THERM final line, as observed on firmware 10.3. Other firmware, optional alarm fields appearing after THERM, alternate encodings, unexpected unsolicited frames and multi-PIN sessions require further validation. Partition state bytes are decoded; arm, perimeter, disarm and zone bypass controls have been verified on AEOLUS 10.3. History queries remain pending. The separate TcpPoller implements reconnect scheduling for a single authorized PIN.
 
 TCP is unencrypted; use only on a trusted local network. Never expose the panel port to the internet. Use only authorized keypad credentials.
 
@@ -43,3 +43,13 @@ The tests use a loopback TCP simulator with synthetic credentials and identifier
 The poller targets a two-second total sweep, retries transport failures with 5–120 second exponential backoff and waits at least 15 seconds for busy responses. Explicit authentication rejection stops the iterator. Only a complete successful sweep resets backoff. The consumer must close the iterator and treat missing data as unavailable until refreshed.
 
 Run the simulator tests again, then use the live diagnostic with the --recover option and explicit partition selection. Temporarily interrupt the test computer's LAN connection, not the panel or monitoring service, and restore it. Verify unavailable and restored messages. Do not intentionally submit an incorrect PIN on hardware; use the simulator for that case.
+
+## Experimental Home Assistant integration
+
+Install the feature/native-tcp branch in a test HA installation, or back up the existing integration folder before replacing it. In the existing Sigma Alarm entry's Configure dialog, enable Native TCP (experimental), enter the correct shared keypad PIN, leave the second PIN blank or identical, save and restart Home Assistant. Do not add a second entry for the same panel during testing.
+
+TCP uses port 5052 and a fixed two-second sweep. It discovers partitions 1 and 2 from the panel and keeps existing alarm and sensor naming conventions. Zone identifiers and names must be compared against existing HTTP registry entries: differences in panel-provided labels or number formatting may result in new sensor entities. New bypass switches are deliberately separate from the legacy read-only sensors.
+
+Battery and AC sensors are unavailable rather than fabricated. Independent partition PINs, more than two partitions, configurable TCP intervals, history, and triggered frame verification are not yet supported. No automatic fallback or replay of control commands occurs. On authentication rejection correct the PIN and reload. To revert, turn off Native TCP in Configure and restart. Keep the upstream HTTP configuration intact.
+
+Test setup, entity availability, both partitions, disarm/arm status, bypass switches, network interruption and reload/unload on a test installation before production deployment. HA-level tests and registry migration validation remain outstanding.
