@@ -14,14 +14,16 @@
           "native_tcp": "Native TCP (experimental)",
           "tcp_interval": "Native TCP polling interval (seconds)",
           "partition_1_name": "Partition 1 device name",
-          "partition_2_name": "Partition 2 device name"
+          "partition_2_name": "Partition 2 device name",
+          "tcp_http_power": "HTTP power monitoring (experimental)"
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "native_tcp": "Use port 5052 and a shared keypad PIN. Battery and AC readings use HTTP port 5053 every 60 seconds.",
+          "native_tcp": "Use port 5052 and a shared keypad PIN.",
           "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
           "partition_1_name": "Native TCP only. Leave empty for the default name.",
-          "partition_2_name": "Native TCP only. Leave empty for the default name."
+          "partition_2_name": "Native TCP only. Leave empty for the default name.",
+          "tcp_http_power": "Native TCP only. Read battery and AC every 60 seconds via HTTP. May interrupt TCP on some panels; leave disabled unless verified."
         }
       }
     },
@@ -46,14 +48,16 @@
           "native_tcp": "Native TCP (experimental)",
           "tcp_interval": "Native TCP polling interval (seconds)",
           "partition_1_name": "Partition 1 device name",
-          "partition_2_name": "Partition 2 device name"
+          "partition_2_name": "Partition 2 device name",
+          "tcp_http_power": "HTTP power monitoring (experimental)"
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "native_tcp": "Use port 5052 and a shared keypad PIN. Battery and AC readings use HTTP port 5053 every 60 seconds.",
+          "native_tcp": "Use port 5052 and a shared keypad PIN.",
           "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
           "partition_1_name": "Native TCP only. Leave empty for the default name.",
-          "partition_2_name": "Native TCP only. Leave empty for the default name."
+          "partition_2_name": "Native TCP only. Leave empty for the default name.",
+          "tcp_http_power": "Native TCP only. Read battery and AC every 60 seconds via HTTP. May interrupt TCP on some panels; leave disabled unless verified."
         }
       }
     },
