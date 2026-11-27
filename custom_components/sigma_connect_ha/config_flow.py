@@ -47,12 +47,14 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_USERNAME: user_input[CONF_USERNAME],
                     CONF_PASSWORD: user_input[CONF_PASSWORD],
                     CONF_PIN: pin,
+                    "native_tcp": user_input.get("native_tcp", False),
                     CONF_PARTITION_2_PIN: user_input.get(CONF_PARTITION_2_PIN, "").strip(),
                 },
             )
 
         data_schema = vol.Schema({
             vol.Required(CONF_HOST): str,
+            vol.Optional("native_tcp", default=False): bool,
             vol.Required(CONF_USERNAME): str,
             vol.Required(CONF_PASSWORD): str,
             vol.Optional(CONF_PIN, default=""): str,
@@ -83,7 +85,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             pin = (user_input.get(CONF_PIN) or "").strip()
             user_input[CONF_PIN] = pin
             user_input[CONF_PARTITION_2_PIN] = user_input.get(CONF_PARTITION_2_PIN, "").strip()
-            if user_input[CONF_PARTITION_2_PIN]:
+            if user_input[CONF_PARTITION_2_PIN] and not user_input.get("native_tcp"):
                 user_input[CONF_UPDATE_INTERVAL] = max(
                     float(user_input.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)),
                     MIN_PARTITION_UPDATE_INTERVAL,
@@ -92,6 +94,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
         opts = self._entry.options
         schema = vol.Schema({
+            vol.Optional("native_tcp", default=opts.get("native_tcp", self._entry.data.get("native_tcp", False))): bool,
             vol.Optional(CONF_PIN, default=opts.get(CONF_PIN, self._entry.data.get(CONF_PIN, ""))): str,
             vol.Optional(CONF_PARTITION_2_PIN, default=opts.get(CONF_PARTITION_2_PIN, self._entry.data.get(CONF_PARTITION_2_PIN, ""))): str,
             vol.Optional(
