@@ -93,7 +93,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             raise
 
     def async_begin_polling(self):
-        if self._task is None:
+        if not self._stopping and self._task is None:
             self._task = self.hass.async_create_background_task(
                 self._consume(), "Sigma native TCP polling"
             )
@@ -163,13 +163,15 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             self._accept(result)
 
     async def async_stop(self):
+        """Reject new actions and let an in-flight control finish before closing."""
         self._stopping = True
-        if self._task is not None:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-            self._task = None
         async with self._action_lock:
+            if self._task is not None:
+                self._task.cancel()
+                await asyncio.gather(self._task, return_exceptions=True)
+                self._task = None
             if self._updates is not None:
                 await self._updates.aclose()
                 self._updates = None
             await self.client.close()
+            self._unavailable()
