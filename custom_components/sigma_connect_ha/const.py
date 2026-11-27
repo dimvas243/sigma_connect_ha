@@ -26,3 +26,11 @@ DEFAULT_ENABLE_ANALYTICS = True
 
 CONF_PARTITION_2_PIN = "partition_2_pin"
 MIN_PARTITION_UPDATE_INTERVAL = 60.0
+
+# Native TCP settings are independent of the HTTP polling interval.
+CONF_TCP_INTERVAL = "tcp_interval"
+DEFAULT_TCP_INTERVAL = 2.0
+MIN_TCP_INTERVAL = 1.0
+MAX_TCP_INTERVAL = 60.0
+CONF_PARTITION_1_NAME = "partition_1_name"
+CONF_PARTITION_2_NAME = "partition_2_name"
