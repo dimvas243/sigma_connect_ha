@@ -1,5 +1,7 @@
 """Standalone socket simulator tests for the experimental TCP client."""
 import asyncio
+from contextlib import aclosing
+import types
 import importlib.util
 from pathlib import Path
 import sys
@@ -7,10 +9,14 @@ import unittest
 
 # Avoid importing Home Assistant when running these protocol-only tests.
 path = Path(__file__).resolve().parents[1] / "custom_components/sigma_connect_ha/tcp_client.py"
-spec = importlib.util.spec_from_file_location("sigma_tcp_test_client", path)
+package = types.ModuleType("sigma_tcp_test_package")
+package.__path__ = [str(path.parent)]
+sys.modules[package.__name__] = package
+spec = importlib.util.spec_from_file_location("sigma_tcp_test_package.tcp_client", path)
 tcp = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = tcp
 spec.loader.exec_module(tcp)
+from sigma_tcp_test_package.tcp_poller import TcpPoller
 
 STATUS = (
     "PARMASK=03\r\nPART=00,00,00,00\r\n"
@@ -99,6 +105,9 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             await reader.readline()
             await reply("Version 10.3 OK\r\n")
             self.commands.append((await reader.readline()).decode().strip())
+            if self.mode == "busy":
+                await reply("ERROR:Busy\r\n")
+                return
             if self.mode == "denied":
                 await reply("ERROR:Acces Denied\r\n")
                 return
@@ -164,6 +173,79 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(tcp.TcpProtocolError):
             await self.client.status()
         self.assertIsNone(self.client._writer)
+
+    def poller(self):
+        return TcpPoller(
+            self.client, (1, 2), interval=1,
+            backoff_initial=0.01, backoff_max=0.04, busy_min=0.02,
+        )
+
+    async def test_poller_recovers_disconnect(self):
+        async with aclosing(self.poller().updates()) as updates:
+            first = await anext(updates)
+            self.assertEqual(first.status.partition, 1)
+            self.mode = "disconnect"
+            failed = await anext(updates)
+            self.assertEqual(failed.error, "connection")
+            self.assertEqual(failed.retry_in, 0.01)
+            self.mode = "normal"
+            self.assertEqual((await anext(updates)).status.partition, 1)
+            self.assertEqual((await anext(updates)).status.partition, 2)
+            self.assertEqual(self.connections, 2)
+        self.assertIsNone(self.client._writer)
+
+    async def test_poller_busy_backoff_is_bounded(self):
+        self.mode = "busy"
+        async with aclosing(self.poller().updates()) as updates:
+            for expected in (0.02, 0.04, 0.04):
+                failure = await anext(updates)
+                self.assertEqual(failure.error, "busy")
+                self.assertEqual(failure.retry_in, expected)
+            self.mode = "normal"
+            self.assertEqual((await anext(updates)).status.partition, 1)
+        self.assertIsNone(self.client._writer)
+
+    async def test_poller_never_retries_rejected_pin(self):
+        self.mode = "denied"
+        async with aclosing(self.poller().updates()) as updates:
+            failure = await anext(updates)
+            self.assertEqual(failure.error, "authentication")
+            self.assertIsNone(failure.retry_in)
+            with self.assertRaises(tcp.TcpAuthenticationError):
+                await anext(updates)
+            self.assertEqual(self.connections, 1)
+
+    async def test_poller_recovers_timeout(self):
+        async with aclosing(self.poller().updates()) as updates:
+            self.assertEqual((await anext(updates)).status.partition, 1)
+            self.mode = "timeout"
+            self.assertEqual((await anext(updates)).error, "connection")
+            self.mode = "normal"
+            self.assertEqual((await anext(updates)).status.partition, 1)
+            self.assertEqual(self.connections, 2)
+
+    async def test_poller_cancel_during_backoff(self):
+        self.mode = "busy"
+        poller = self.poller()
+        async with aclosing(poller.updates()) as updates:
+            self.assertEqual((await anext(updates)).error, "busy")
+            task = asyncio.create_task(anext(updates))
+            await asyncio.sleep(0)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertFalse(poller._running)
+            self.assertIsNone(self.client._writer)
+
+    async def test_poller_resets_backoff_after_full_sweep(self):
+        self.mode = "busy"
+        async with aclosing(self.poller().updates()) as updates:
+            self.assertEqual((await anext(updates)).retry_in, 0.02)
+            self.mode = "normal"
+            self.assertEqual((await anext(updates)).status.partition, 1)
+            self.assertEqual((await anext(updates)).status.partition, 2)
+            self.mode = "disconnect"
+            self.assertEqual((await anext(updates)).retry_in, 0.01)
 
     async def test_cancel(self):
         await self.client.connect()
