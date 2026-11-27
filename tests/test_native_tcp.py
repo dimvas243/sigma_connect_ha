@@ -17,6 +17,7 @@ tcp = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = tcp
 spec.loader.exec_module(tcp)
 from sigma_tcp_test_package.tcp_poller import TcpPoller
+from sigma_tcp_test_package.tcp_entity import panel_device_info, partition_device_info, zone_unique_id
 
 STATUS = (
     "PARMASK=03\r\nPART=00,00,00,00\r\n"
@@ -30,6 +31,30 @@ STATUS = (
 P1 = STATUS.replace("00,07,7F,C8", "01,F8,00,3F").replace(
     "00,01,00,00\r\n", "00,00,00,00\r\n"
 ).replace("Partition: 2", "Partition: 1")
+
+
+class EntityMetadataTests(unittest.TestCase):
+    def test_partition_devices_are_distinct_children(self):
+        entry = types.SimpleNamespace(entry_id="example")
+        first = partition_device_info(entry, "1")
+        second = partition_device_info(entry, "2")
+        self.assertNotEqual(first["identifiers"], second["identifiers"])
+        self.assertEqual(first["via_device"], ("sigma_connect_ha", "example"))
+        self.assertEqual(first["via_device"], second["via_device"])
+
+    def test_zone_identifier_is_stable_and_partition_specific(self):
+        entry = types.SimpleNamespace(entry_id="example")
+        self.assertEqual(zone_unique_id(entry, "1", "04", "opening"),
+                         zone_unique_id(entry, "1", 4, "opening"))
+        self.assertNotEqual(zone_unique_id(entry, "1", 4, "opening"),
+                            zone_unique_id(entry, "2", 4, "opening"))
+        self.assertEqual(zone_unique_id(entry, "2", 17, "bypass_control"),
+                         "sigma_connect_ha_example_p2_zone_17_bypass_control")
+
+    def test_firmware_metadata_comes_from_handshake(self):
+        entry = types.SimpleNamespace(entry_id="example")
+        coordinator = types.SimpleNamespace(client=types.SimpleNamespace(version="10.3"))
+        self.assertEqual(panel_device_info(coordinator, entry)["sw_version"], "10.3")
 
 
 class ParserTests(unittest.TestCase):
