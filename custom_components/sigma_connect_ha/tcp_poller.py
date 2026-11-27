@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 import math
 
@@ -62,8 +62,12 @@ class TcpPoller:
         self.busy_min = busy_min
         self._running = False
 
-    async def updates(self, *, connected_status: PanelStatus | None = None) -> AsyncIterator[PollUpdate]:
+    async def updates(self, *, connected_status: PanelStatus | None = None,
+                      after_sweep: Callable[[], Awaitable[bool]] | None = None) -> AsyncIterator[PollUpdate]:
         """Yield fresh samples immediately; close on exit or cancellation.
+
+        An optional after_sweep hook returns True if it intentionally closed the
+        connection; reconnect immediately before the next sweep.
 
         Consumers must close the iterator (e.g. with contextlib.aclosing).
         On loss of transport the consumer should mark all entities unavailable
@@ -93,6 +97,9 @@ class TcpPoller:
                         status = await self.client.status(partition)
                         yield PollUpdate(status=status, elapsed_ms=(loop.time() - request_started) * 1000)
                     delay = self.backoff_initial
+                    if after_sweep is not None and await after_sweep():
+                        connected = False
+                        continue
                     await asyncio.sleep(max(0, self.interval - (loop.time() - started)))
                 except TcpAuthenticationError:
                     await self.client.close()
