@@ -1,0 +1,27 @@
+"""Shared native TCP entity metadata, independent of zone descriptions."""
+from .const import DOMAIN
+
+
+def panel_device_info(coordinator, entry):
+    return {
+        "identifiers": {(DOMAIN, entry.entry_id)},
+        "name": "Sigma Alarm",
+        "manufacturer": "Sigma",
+        "model": "Ixion",
+        "sw_version": coordinator.client.version,
+    }
+
+
+def partition_device_info(entry, partition):
+    partition = str(partition)
+    return {
+        "identifiers": {(DOMAIN, f"{entry.entry_id}_partition_{partition}")},
+        "name": f"Sigma Alarm Partition {partition}",
+        "manufacturer": "Sigma",
+        "model": "Alarm partition",
+        "via_device": (DOMAIN, entry.entry_id),
+    }
+
+
+def zone_unique_id(entry, partition, zone, kind):
+    return f"{DOMAIN}_{entry.entry_id}_p{partition}_zone_{int(zone):02d}_{kind}"
