@@ -58,6 +58,7 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_PASSWORD: user_input[CONF_PASSWORD],
                     CONF_PIN: pin,
                     "native_tcp": user_input.get("native_tcp", False),
+                    "tcp_http_power": user_input.get("tcp_http_power", False),
                     CONF_TCP_INTERVAL: user_input.get(CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL),
                     CONF_PARTITION_1_NAME: user_input.get(CONF_PARTITION_1_NAME, "").strip(),
                     CONF_PARTITION_2_NAME: user_input.get(CONF_PARTITION_2_NAME, "").strip(),
@@ -68,6 +69,7 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         data_schema = vol.Schema({
             vol.Required(CONF_HOST): str,
             vol.Optional("native_tcp", default=False): bool,
+            vol.Optional("tcp_http_power", default=False): bool,
             vol.Optional(CONF_TCP_INTERVAL, default=DEFAULT_TCP_INTERVAL): vol.All(vol.Coerce(float), vol.Range(min=1.0, max=60.0)),
             vol.Optional(CONF_PARTITION_1_NAME, default=""): str,
             vol.Optional(CONF_PARTITION_2_NAME, default=""): str,
@@ -119,6 +121,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         opts = self._entry.options
         schema = vol.Schema({
             vol.Optional("native_tcp", default=opts.get("native_tcp", self._entry.data.get("native_tcp", False))): bool,
+            vol.Optional("tcp_http_power", default=entry_option(self._entry, "tcp_http_power", False)): bool,
             vol.Optional(CONF_TCP_INTERVAL, default=entry_option(self._entry, CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL)): vol.All(vol.Coerce(float), vol.Range(min=1.0, max=60.0)),
             vol.Optional(CONF_PARTITION_1_NAME, default=entry_option(self._entry, CONF_PARTITION_1_NAME, "")): str,
             vol.Optional(CONF_PARTITION_2_NAME, default=entry_option(self._entry, CONF_PARTITION_2_NAME, "")): str,
