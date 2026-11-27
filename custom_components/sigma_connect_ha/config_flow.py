@@ -34,12 +34,6 @@ from .const import (
 from .tcp_settings import tcp_interval, entry_option
 
 
-def _tcp_interval_validator(value):
-    try:
-        return tcp_interval(value)
-    except ValueError as exc:
-        raise vol.Invalid(str(exc)) from exc
-
 
 class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Initial configuration flow for Sigma Alarm."""
@@ -47,7 +41,13 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input=None):
+        errors = {}
         if user_input:
+            try:
+                user_input[CONF_TCP_INTERVAL] = tcp_interval(user_input.get(CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL))
+            except ValueError:
+                errors[CONF_TCP_INTERVAL] = "invalid_tcp_interval"
+        if user_input and not errors:
             pin = (user_input.get(CONF_PIN) or "").strip()
             user_input[CONF_PIN] = pin
             return self.async_create_entry(
@@ -68,7 +68,7 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         data_schema = vol.Schema({
             vol.Required(CONF_HOST): str,
             vol.Optional("native_tcp", default=False): bool,
-            vol.Optional(CONF_TCP_INTERVAL, default=DEFAULT_TCP_INTERVAL): vol.All(vol.Coerce(float), vol.Range(min=1.0, max=60.0), _tcp_interval_validator),
+            vol.Optional(CONF_TCP_INTERVAL, default=DEFAULT_TCP_INTERVAL): vol.All(vol.Coerce(float), vol.Range(min=1.0, max=60.0)),
             vol.Optional(CONF_PARTITION_1_NAME, default=""): str,
             vol.Optional(CONF_PARTITION_2_NAME, default=""): str,
             vol.Required(CONF_USERNAME): str,
@@ -76,7 +76,7 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vol.Optional(CONF_PIN, default=""): str,
             vol.Optional(CONF_PARTITION_2_PIN, default=""): str,
         })
-        return self.async_show_form(step_id="user", data_schema=data_schema)
+        return self.async_show_form(step_id="user", data_schema=data_schema, errors=errors)
 
     @staticmethod
     @callback
@@ -92,7 +92,13 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         self._entry = config_entry
 
     async def async_step_init(self, user_input=None):
+        errors = {}
         if user_input is not None:
+            try:
+                user_input[CONF_TCP_INTERVAL] = tcp_interval(user_input.get(CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL))
+            except ValueError:
+                errors[CONF_TCP_INTERVAL] = "invalid_tcp_interval"
+        if user_input is not None and not errors:
             async_create_notification(
                 self.hass,
                 "Please restart Home Assistant for the Sigma Alarm changes to take effect.",
@@ -113,7 +119,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         opts = self._entry.options
         schema = vol.Schema({
             vol.Optional("native_tcp", default=opts.get("native_tcp", self._entry.data.get("native_tcp", False))): bool,
-            vol.Optional(CONF_TCP_INTERVAL, default=entry_option(self._entry, CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL)): vol.All(vol.Coerce(float), vol.Range(min=1.0, max=60.0), _tcp_interval_validator),
+            vol.Optional(CONF_TCP_INTERVAL, default=entry_option(self._entry, CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL)): vol.All(vol.Coerce(float), vol.Range(min=1.0, max=60.0)),
             vol.Optional(CONF_PARTITION_1_NAME, default=entry_option(self._entry, CONF_PARTITION_1_NAME, "")): str,
             vol.Optional(CONF_PARTITION_2_NAME, default=entry_option(self._entry, CONF_PARTITION_2_NAME, "")): str,
             vol.Optional(CONF_PIN, default=opts.get(CONF_PIN, self._entry.data.get(CONF_PIN, ""))): str,
@@ -128,4 +134,4 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             ): bool,
         })
 
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
