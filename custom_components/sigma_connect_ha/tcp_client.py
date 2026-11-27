@@ -9,7 +9,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from collections import deque
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 import re
 import math
 
@@ -134,6 +134,46 @@ def parse_zone_names(lines: list[str]) -> dict[int, str]:
             raise TcpProtocolError("Invalid or duplicate zone number")
         names[number] = (match[2] or "").strip()
     return names
+
+
+@dataclass(frozen=True)
+class HistoryRecord:
+    index: int
+    panel_time: str
+    partition: int
+    icon: int
+    description: str
+
+
+@dataclass(frozen=True)
+class HistoryPage:
+    records: tuple[HistoryRecord, ...]
+    has_more: bool
+
+
+def parse_history(lines: list[str], kind: str) -> HistoryPage:
+    """Parse a single panel history page; preserve panel-local timestamps."""
+    if kind not in ("events", "actions"):
+        raise ValueError("Invalid history kind")
+    prefix = kind.capitalize()
+    if (len(lines) < 2 or lines[0] not in (f"#{prefix}Start#", f"#{prefix}Continue#")
+            or lines[-1] not in (f"#{prefix}End#", f"#{prefix}More#")):
+        raise TcpProtocolError("Invalid history framing")
+    records = []
+    for line in lines[1:-1]:
+        parts = line.split(maxsplit=5)
+        if len(parts) != 6:
+            raise TcpProtocolError("Invalid history record")
+        index, day, clock, partition, icon, description = parts
+        try:
+            stamp = datetime.strptime(f"{day} {clock}", "%d-%m-%Y %H:%M")
+            if not all(re.fullmatch(r"[0-9]+", v) for v in (index, partition, icon)):
+                raise ValueError
+            records.append(HistoryRecord(int(index), stamp.isoformat(), int(partition),
+                                         int(icon), description))
+        except ValueError:
+            raise TcpProtocolError("Invalid history record fields") from None
+    return HistoryPage(tuple(records), lines[-1] == f"#{prefix}More#")
 
 
 class TransactionGate:
@@ -318,6 +358,34 @@ class SigmaTcpClient:
             return parse_zone_names(await self._frame("#ZonesStart#", "#ZonesEnd#"))
 
         return await self._transaction(request)
+
+    async def history(self, partition: int, kind: str, *, start: int = 1,
+                      day: date | None = None) -> HistoryPage:
+        """Read one history page, never auto-fetch further pages."""
+        self._validate_partition(partition)
+        if kind not in ("events", "actions"):
+            raise ValueError("Invalid history kind")
+        if type(start) is not int or not 1 <= start <= 100000:
+            raise ValueError("Invalid history start index")
+        if day is not None and (type(day) is not date or start != 1):
+            raise ValueError("Date queries cannot include a start index")
+        prefix = kind.capitalize()
+        command = (f"{kind}={partition},{day:%d-%m-%Y}" if day is not None
+                   else f"{'event' if kind == 'events' else 'action'}_from={partition},{start}")
+
+        async def request():
+            await self._send(command)
+            lines = []
+            for _ in range(512):
+                line = await self._nonblank_line()
+                if not lines and line not in (f"#{prefix}Start#", f"#{prefix}Continue#"):
+                    raise TcpProtocolError("Unexpected history start")
+                lines.append(line)
+                if line in (f"#{prefix}End#", f"#{prefix}More#"):
+                    return parse_history(lines, kind)
+            raise TcpProtocolError("History response exceeds line limit")
+
+        return await self._transaction(request, self.status_timeout)
 
     async def unique(self) -> str:
         async def request():
