@@ -1,5 +1,6 @@
 """Shared native TCP entity metadata, independent of zone descriptions."""
 from .const import DOMAIN
+from .tcp_settings import partition_name
 
 
 def panel_device_info(coordinator, entry):
@@ -16,7 +17,7 @@ def partition_device_info(entry, partition):
     partition = str(partition)
     return {
         "identifiers": {(DOMAIN, f"{entry.entry_id}_partition_{partition}")},
-        "name": f"Sigma Alarm Partition {partition}",
+        "name": partition_name(entry, partition),
         "manufacturer": "Sigma",
         "model": "Alarm partition",
         "via_device": (DOMAIN, entry.entry_id),
