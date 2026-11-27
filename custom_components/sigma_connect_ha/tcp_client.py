@@ -146,6 +146,14 @@ class SigmaTcpClient:
             raise TcpProtocolError("Panel returned an error")
         return line
 
+    async def _nonblank_line(self) -> str:
+        """Ignore empty separator lines, but never discard unexpected data."""
+        for _ in range(512):
+            line = await self._line()
+            if line.strip():
+                return line
+        raise TcpProtocolError("Too many empty separator lines")
+
     async def _send(self, command: str):
         if self._writer is None:
             raise TcpProtocolError("Not connected")
@@ -173,10 +181,10 @@ class SigmaTcpClient:
         self._reader, self._writer = await asyncio.open_connection(
             self.host, self.port, limit=16384
         )
-        if await self._line() != "ID:":
+        if await self._nonblank_line() != "ID:":
             raise TcpProtocolError("Unexpected handshake")
         await self._send(date.today().strftime("%d-%m-%Y"))
-        match = re.fullmatch(r"Version\s+(.+?)\s+OK", await self._line())
+        match = re.fullmatch(r"Version\s+(.+?)\s+OK", await self._nonblank_line())
         if not match:
             raise TcpProtocolError("Unexpected version response")
         self.version = match[1]
@@ -224,9 +232,14 @@ class SigmaTcpClient:
     async def unique(self) -> str:
         async def request():
             await self._send("unique")
-            line = await self._line()
+            line = await self._nonblank_line()
             if not line.startswith("UNIQUE=") or not line[7:].strip():
-                raise TcpProtocolError("Invalid identifier response")
+                # Report only known protocol field names, never arbitrary payloads.
+                field = line.split("=", 1)[0].strip()
+                known = {"PARMASK", "PART", "MASK", "ZONES", "BYPASS", "PGMMASK",
+                         "PGM", "TEMPMSK", "TEMP", "THERMSK", "THERM", "ALARM", "UNIQUE"}
+                kind = field if field in known else "unrecognized line"
+                raise TcpProtocolError(f"Invalid identifier response ({kind})")
             return line[7:].strip()
 
         return await self._transaction(request)
