@@ -164,3 +164,36 @@ def test_invalid_configuration(mock_hass, mock_config_entry, monkeypatch, option
     mock_config_entry.options.update(options)
     with pytest.raises(expected):
         mod.SigmaTcpCoordinator(mock_hass, mock_config_entry)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_background_tasks_require_explicit_http_opt_in(native, enabled):
+    c = native
+    assert c.http_power_enabled is False
+    c.http_power_enabled = enabled
+    await c.async_start()
+    scheduled = []
+
+    def schedule(coro, name):
+        scheduled.append(name)
+        # Keep this test deterministic; no actual background network activity.
+        coro.close()
+        return asyncio.create_task(asyncio.sleep(0))
+
+    c.hass.async_create_background_task = MagicMock(side_effect=schedule)
+    try:
+        c.async_begin_polling()
+        c.async_begin_polling()
+        assert scheduled == (["Sigma native TCP polling", "Sigma HTTP power polling"] if enabled else ["Sigma native TCP polling"])
+        assert (c._power_task is not None) == enabled
+    finally:
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_http_power_option_precedence(native):
+    c = native
+    c.entry.data["tcp_http_power"] = True
+    assert mod.SigmaTcpCoordinator(c.hass, c.entry).http_power_enabled is True
+    c.entry.options["tcp_http_power"] = False
+    assert mod.SigmaTcpCoordinator(c.hass, c.entry).http_power_enabled is False
