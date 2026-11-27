@@ -12,7 +12,9 @@ PLATFORMS = ["sensor", "alarm_control_panel"]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_setup(hass: HomeAssistant, _: ConfigType) -> bool:
-    """YAML setup (unused)."""
+    """Register on-demand integration actions."""
+    from .history_service import async_register_history
+    async_register_history(hass)
     return True
 
 
