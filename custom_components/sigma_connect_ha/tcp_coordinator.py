@@ -1,0 +1,170 @@
+"""Home Assistant adapter for the opt-in native TCP transport."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import aclosing
+import logging
+
+from homeassistant.const import CONF_HOST, CONF_PASSWORD
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+from .const import DOMAIN, CONF_PIN, CONF_PARTITION_2_PIN
+from .coordinator import sanitize_host
+from .tcp_client import SigmaTcpClient, TcpAuthenticationError, TcpProtocolError
+from .tcp_poller import TcpPoller
+
+_LOGGER = logging.getLogger(__name__)
+STATE_LABELS = {
+    "disarmed": "Disarmed", "armed_away": "Armed",
+    "armed_home": "Armed Perimeter", "triggered": "Triggered",
+}
+
+
+def adapt_status(status, names):
+    """Keep the HTTP entity data contract; never fabricate power readings."""
+    return {
+        "status": STATE_LABELS[status.partition_states[status.partition]],
+        "zones_bypassed": any(z.bypassed for z in status.zones),
+        "battery_volt": None,
+        "ac_power": None,
+        "available": True,
+        "zones_available": True,
+        "zones": [
+            {"zone": f"{z.number:02d}", "description": names.get(z.number, ""),
+             "status": "Open" if z.is_open else "Closed", "bypass": z.bypassed}
+            for z in status.zones
+        ],
+    }
+
+
+class SigmaTcpCoordinator(DataUpdateCoordinator):
+    """Push each successful native sample into existing HA entity shapes."""
+
+    native_tcp = True
+
+    def __init__(self, hass, entry):
+        super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=None)
+        self.entry = entry
+        pin = (entry.options.get(CONF_PIN) or entry.data.get(CONF_PIN)
+               or entry.data.get(CONF_PASSWORD, "")).strip()
+        second = entry.options.get(CONF_PARTITION_2_PIN, entry.data.get(CONF_PARTITION_2_PIN, "")).strip()
+        if second and second != pin:
+            raise ConfigEntryNotReady("Native TCP currently requires a shared PIN")
+        self.pin = pin
+        self.client = SigmaTcpClient(sanitize_host(entry.data[CONF_HOST]), pin)
+        self.partition_ids = ()
+        self._names = {}
+        self._parts = {}
+        self._task = None
+        self._updates = None
+        self._stopping = False
+        self._action_lock = asyncio.Lock()
+
+    async def async_start(self):
+        """Discover names and take a complete first snapshot before entity setup."""
+        try:
+            initial = await self.client.connect()
+            if initial.partitions not in ((1,), (1, 2)):
+                raise ConfigEntryNotReady("Native TCP currently supports partitions 1 and 2")
+            self.partition_ids = tuple(str(p) for p in initial.partitions)
+            for p in initial.partitions:
+                self._names[p] = await self.client.zone_names(p)
+            self._updates = TcpPoller(self.client, initial.partitions).updates()
+            for p in initial.partitions:
+                update = await anext(self._updates)
+                if update.error == "authentication":
+                    raise ConfigEntryAuthFailed("Alarm rejected authentication")
+                if update.status is None or update.status.partition != p:
+                    raise ConfigEntryNotReady("Native TCP initial poll failed")
+                self._parts[p] = adapt_status(update.status, self._names[p])
+            self._publish()
+        except TcpAuthenticationError as exc:
+            await self.async_stop()
+            raise ConfigEntryAuthFailed("Alarm rejected authentication") from exc
+        except (TcpProtocolError, OSError, TimeoutError, ValueError) as exc:
+            await self.async_stop()
+            raise ConfigEntryNotReady("Native TCP setup failed") from exc
+        except BaseException:
+            await self.async_stop()
+            raise
+
+    def async_begin_polling(self):
+        if self._task is None:
+            self._task = self.hass.async_create_background_task(
+                self._consume(), "Sigma native TCP polling"
+            )
+
+    def _publish(self):
+        data = dict(self._parts.get(1, {}))
+        if 2 in self._parts:
+            data["partition_2"] = dict(self._parts[2])
+        self.async_set_updated_data(data)
+
+    def _unavailable(self):
+        self._parts = {
+            p: {**data, "available": False, "zones_available": False}
+            for p, data in self._parts.items()
+        }
+        self._publish()
+
+    def _accept(self, status):
+        self._parts[status.partition] = adapt_status(status, self._names[status.partition])
+        self._publish()
+
+    async def _consume(self):
+        try:
+            async with aclosing(self._updates) as updates:
+                async for update in updates:
+                    if update.status is None:
+                        self._unavailable()
+                    else:
+                        self._accept(update.status)
+        except TcpAuthenticationError:
+            self._unavailable()
+            self.entry.async_start_reauth(self.hass)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._unavailable()
+            _LOGGER.exception("Native TCP polling stopped")
+
+    async def async_control(self, partition, state):
+        async with self._action_lock:
+            if self._stopping or not self._parts.get(partition, {}).get("available"):
+                raise HomeAssistantError("Sigma partition unavailable")
+            try:
+                result = await self.client.set_alarm_state(partition, state)
+            except (TcpProtocolError, OSError, TimeoutError) as exc:
+                self._unavailable()
+                raise HomeAssistantError("Sigma command not verified; inspect panel state") from exc
+            except asyncio.CancelledError:
+                self._unavailable()
+                raise
+            self._accept(result)
+
+    async def async_bypass(self, partition, zone, bypassed):
+        async with self._action_lock:
+            if self._stopping or not self._parts.get(partition, {}).get("available"):
+                raise HomeAssistantError("Sigma partition unavailable")
+            try:
+                result = await self.client.set_zone_bypass(partition, zone, bypassed)
+            except (TcpProtocolError, OSError, TimeoutError, ValueError) as exc:
+                self._unavailable()
+                raise HomeAssistantError("Sigma bypass not verified; inspect panel state") from exc
+            except asyncio.CancelledError:
+                self._unavailable()
+                raise
+            self._accept(result)
+
+    async def async_stop(self):
+        self._stopping = True
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
+        async with self._action_lock:
+            if self._updates is not None:
+                await self._updates.aclose()
+                self._updates = None
+            await self.client.close()
