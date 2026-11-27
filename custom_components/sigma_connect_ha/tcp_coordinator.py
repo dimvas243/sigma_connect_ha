@@ -13,6 +13,7 @@ from .const import DOMAIN, CONF_PIN, CONF_PARTITION_2_PIN
 from .coordinator import sanitize_host
 from .tcp_client import SigmaTcpClient, TcpAuthenticationError, TcpProtocolError
 from .tcp_poller import TcpPoller
+from .tcp_settings import polling_interval
 
 _LOGGER = logging.getLogger(__name__)
 STATE_LABELS = {
@@ -46,6 +47,10 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
     def __init__(self, hass, entry):
         super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=None)
         self.entry = entry
+        try:
+            self.poll_interval = polling_interval(entry)
+        except ValueError as exc:
+            raise ConfigEntryNotReady("Invalid native TCP polling interval") from exc
         pin = (entry.options.get(CONF_PIN) or entry.data.get(CONF_PIN)
                or entry.data.get(CONF_PASSWORD, "")).strip()
         second = entry.options.get(CONF_PARTITION_2_PIN, entry.data.get(CONF_PARTITION_2_PIN, "")).strip()
@@ -73,7 +78,9 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             self.partition_ids = tuple(str(p) for p in initial.partitions)
             for p in initial.partitions:
                 self._names[p] = await self.client.zone_names(p)
-            self._updates = TcpPoller(self.client, initial.partitions).updates(connected_status=initial)
+            self._updates = TcpPoller(
+                self.client, initial.partitions, interval=self.poll_interval
+            ).updates(connected_status=initial)
             for p in initial.partitions:
                 update = await anext(self._updates)
                 if update.error == "authentication":
