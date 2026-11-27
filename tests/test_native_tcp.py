@@ -137,6 +137,27 @@ class EntityMetadataTests(unittest.TestCase):
         self.assertEqual(panel_device_info(coordinator, entry)["sw_version"], "10.3")
 
 
+class HistoryParserTests(unittest.TestCase):
+    def test_empty_history(self):
+        page = tcp.parse_history(["#EventsContinue#", "#EventsEnd#"], "events")
+        self.assertEqual(page.records, ())
+        self.assertFalse(page.has_more)
+
+    def test_unicode_and_more(self):
+        page = tcp.parse_history(["#ActionsStart#", "001 27-11-2026 21:37 2 42 ΕΠΑΝΑΦΟΡΑ BYPASS", "#ActionsMore#"], "actions")
+        self.assertTrue(page.has_more)
+        self.assertEqual(page.records[0].description, "ΕΠΑΝΑΦΟΡΑ BYPASS")
+        self.assertEqual(page.records[0].panel_time, "2026-11-27T21:37:00")
+        self.assertEqual(page.records[0].index, 1)
+
+    def test_malformed_history(self):
+        for lines in (["#EventsStart#", "#ActionsEnd#"],
+                      ["#EventsStart#", "invalid", "#EventsEnd#"],
+                      ["#EventsStart#", "1 31-02-2026 21:37 2 42 Test", "#EventsEnd#"]):
+            with self.assertRaises(tcp.TcpProtocolError):
+                tcp.parse_history(lines, "events")
+
+
 class ParserTests(unittest.TestCase):
     def test_hardware_partition_states(self):
         for raw, expected in (("00", "disarmed"), ("08", "armed_away"), ("0E", "armed_home")):
@@ -314,6 +335,12 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
                 if cmd.startswith("partition="):
                     selected = 2 if self.mode == "wrong_partition" else int(cmd.split("=")[1])
                     await reply(snapshot())
+                elif cmd == "action_from=2,1":
+                    await reply("#ActionsContinue#\r\n001 27-11-2026 21:37 2 42 ΕΠΑΝΑΦΟΡΑ BYPASS ΖΩΝΗΣ 19\r\n#ActionsEnd#\r\n")
+                elif cmd == "events=1,27-11-2026":
+                    await reply("#EventsStart#\r\n#EventsEnd#\r\n")
+                elif cmd == "event_from=1,1":
+                    await reply("#EventsContinue#\r\n#EventsEnd#\r\n")
                 elif cmd == "status":
                     await reply(snapshot())
                 elif cmd.split("=")[0] in ("arm", "home", "disarm", "bypass_on", "bypass_off"):
@@ -517,6 +544,26 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         await self.client.connect()
         self.assertEqual((await self.client.status(2)).partition_states[2], "armed_away")
         self.assertEqual(self.commands.count("arm=2"), 1)
+
+    async def test_history_and_status_share_connection(self):
+        await self.client.connect()
+        page = await self.client.history(2, "actions")
+        self.assertEqual(page.records[0].partition, 2)
+        self.assertEqual(page.records[0].icon, 42)
+        empty = await self.client.history(1, "events", day=tcp.date(2026, 11, 27))
+        self.assertFalse(empty.records)
+        result = await self.client.status(1)
+        self.assertEqual(result.partition, 1)
+        self.assertEqual(self.connections, 1)
+
+    async def test_history_input_validation(self):
+        await self.client.connect()
+        before = list(self.commands)
+        for kwargs in ({"kind": "bad"}, {"kind": "events", "start": 0},
+                       {"kind": "actions", "start": 2, "day": tcp.date(2026, 11, 27)}):
+            with self.assertRaises(ValueError):
+                await self.client.history(1, **kwargs)
+        self.assertEqual(self.commands, before)
 
     async def test_queued_control_precedes_poll_on_wire(self):
         await self.client.connect()
