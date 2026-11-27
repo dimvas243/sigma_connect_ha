@@ -1,0 +1,38 @@
+get_history:
+  name: Get alarm history
+  description: Read one page of events or actions from a native TCP alarm.
+  fields:
+    config_entry_id:
+      name: Config entry ID
+      description: Required if more than one native alarm is configured.
+      selector:
+        text:
+    partition:
+      name: Partition
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 2
+          mode: box
+    kind:
+      name: History type
+      required: true
+      selector:
+        select:
+          options:
+            - events
+            - actions
+    start:
+      name: Starting index
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 100000
+          mode: box
+    date:
+      name: Panel date
+      description: Optional date filter in YYYY-MM-DD format. Leave starting index at 1.
+      selector:
+        text:
