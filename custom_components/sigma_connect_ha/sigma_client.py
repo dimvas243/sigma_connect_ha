@@ -1,4 +1,5 @@
 import logging
+from functools import wraps
 import random
 import re
 import time
@@ -54,6 +55,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 def retry_html_request(func):
+    @wraps(func)
     def wrapper(*args, **kwargs):
         for attempt in range(1, RETRY_ATTEMPTS_FOR_HTML + 1):
             try:
