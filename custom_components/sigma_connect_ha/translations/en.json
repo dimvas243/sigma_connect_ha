@@ -10,10 +10,12 @@
           "username": "Username",
           "password": "Web Interface Password",
           "pin": "Alarm PIN – Partition 1",
-          "partition_2_pin": "Alarm PIN – Partition 2"
+          "partition_2_pin": "Alarm PIN – Partition 2",
+          "native_tcp": "Native TCP (experimental)"
         },
         "data_description": {
-          "partition_2_pin": "Optional. Leave empty if your panel has one partition."
+          "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
+          "native_tcp": "Use port 5052, a shared keypad PIN and a fixed two-second polling cycle. Power readings are unavailable."
         }
       }
     },
@@ -33,10 +35,12 @@
           "pin": "Alarm PIN – Partition 1",
           "update_interval": "Status Check Interval (seconds)",
           "enable_analytics": "Send Anonymous Usage Statistics",
-          "partition_2_pin": "Alarm PIN – Partition 2"
+          "partition_2_pin": "Alarm PIN – Partition 2",
+          "native_tcp": "Native TCP (experimental)"
         },
         "data_description": {
-          "partition_2_pin": "Optional. Leave empty if your panel has one partition."
+          "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
+          "native_tcp": "Use port 5052, a shared keypad PIN and a fixed two-second polling cycle. Power readings are unavailable."
         }
       }
     }
