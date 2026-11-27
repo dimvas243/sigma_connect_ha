@@ -1,9 +1,10 @@
 """Native TCP binary sensors, one per configured partition-zone membership."""
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity import EntityCategory
 
 from .const import DOMAIN
-from .tcp_entity import partition_device_info, zone_unique_id
+from .tcp_entity import panel_device_info, partition_device_info, zone_unique_id
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -13,6 +14,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         part = coordinator.data if partition == "1" else coordinator.data.get("partition_2", {})
         for zone in part.get("zones", []):
             entities.append(SigmaZoneBinarySensor(coordinator, entry, partition, zone))
+    entities.append(TcpConnectionBinarySensor(coordinator, entry))
     async_add_entities(entities)
 
 
@@ -62,3 +64,31 @@ class SigmaZoneBinarySensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def device_info(self):
         return partition_device_info(self.entry, self.partition)
+
+
+class TcpConnectionBinarySensor(CoordinatorEntity, BinarySensorEntity):
+    """Off during recovery; on after fresh polls of every partition."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_has_entity_name = True
+    _attr_name = "TCP connection"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        self.entry = entry
+        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_tcp_connected"
+
+    @property
+    def is_on(self):
+        return (self.coordinator.data or {}).get("tcp_diagnostics", {}).get("connected")
+
+    @property
+    def extra_state_attributes(self):
+        data = (self.coordinator.data or {}).get("tcp_diagnostics", {})
+        return {"last_error": data.get("error"), "retry_delay_seconds": data.get("retry_in"),
+                "successful_samples": data.get("samples")}
+
+    @property
+    def device_info(self):
+        return panel_device_info(self.coordinator, self.entry)
