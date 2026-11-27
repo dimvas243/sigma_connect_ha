@@ -5,7 +5,7 @@ import asyncio
 from contextlib import aclosing
 import logging
 
-from homeassistant.const import CONF_HOST, CONF_PASSWORD
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -15,6 +15,7 @@ from .tcp_client import SigmaTcpClient, TcpAuthenticationError, TcpProtocolError
 from .tcp_poller import TcpPoller
 from .tcp_settings import polling_interval
 from .tcp_diagnostics import TcpDiagnostics
+from .http_power import POWER_INTERVAL, read_http_power
 
 _LOGGER = logging.getLogger(__name__)
 STATE_LABELS = {
@@ -67,6 +68,9 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         self._names = {}
         self._parts = {}
         self._task = None
+        self._power_task = None
+        self._power = {"battery_volt": None, "ac_power": None}
+        self._power_failed = False
         self._updates = None
         self._stopping = False
         self._action_lock = asyncio.Lock()
@@ -109,10 +113,43 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 self._consume(), "Sigma native TCP polling"
             )
 
+        if not self._stopping and self._power_task is None:
+            self._power_task = self.hass.async_create_background_task(
+                self._consume_power(), "Sigma HTTP power polling"
+            )
+
+    async def _consume_power(self):
+        """Poll HTTP independently; wait for executor cleanup on unload."""
+        while not self._stopping:
+            future = self.hass.async_add_executor_job(
+                read_http_power, f"http://{sanitize_host(self.entry.data[CONF_HOST])}:5053",
+                self.entry.data[CONF_USERNAME], self.entry.data[CONF_PASSWORD], self.pin,
+            )
+            try:
+                readings = await asyncio.shield(future)
+            except asyncio.CancelledError:
+                await asyncio.gather(future, return_exceptions=True)
+                raise
+            except Exception as exc:
+                readings = {"battery_volt": None, "ac_power": None}
+                if not self._power_failed:
+                    _LOGGER.warning("Sigma HTTP power read failed (%s); TCP polling continues", type(exc).__name__)
+                self._power_failed = True
+            else:
+                if self._power_failed:
+                    _LOGGER.info("Sigma HTTP power readings restored")
+                self._power_failed = False
+            if self._stopping:
+                return
+            self._power = readings
+            self._publish()
+            await asyncio.sleep(POWER_INTERVAL)
+
     def _publish(self):
         data = dict(self._parts.get(1, {}))
         if 2 in self._parts:
             data["partition_2"] = dict(self._parts[2])
+        data.update(self._power)
         data["tcp_diagnostics"] = self.diagnostics.snapshot()
         self.async_set_updated_data(data)
 
@@ -188,6 +225,11 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
     async def async_stop(self):
         """Reject new actions and let an in-flight control finish before closing."""
         self._stopping = True
+        if self._power_task is not None:
+            self._power_task.cancel()
+            await asyncio.gather(self._power_task, return_exceptions=True)
+            self._power_task = None
+        self._power = {"battery_volt": None, "ac_power": None}
         async with self._action_lock:
             if self._task is not None:
                 self._task.cancel()
