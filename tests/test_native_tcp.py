@@ -96,6 +96,8 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         self.commands = []
         self.connections = 0
         self.mode = "normal"
+        self.arm_modes = [0, 0, 0, 0]
+        self.bypass_mask = 0
         self.handlers = set()
         self.server = await asyncio.start_server(self.handle, "127.0.0.1", 0)
         self.client = tcp.SigmaTcpClient(
@@ -115,6 +117,16 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         self.handlers.add(task)
         self.connections += 1
 
+        selected = 2
+
+        def snapshot():
+            fixture = P1 if selected == 1 else STATUS
+            raw = ",".join(f"{v:02X}" for v in self.arm_modes)
+            bypass = ",".join(f"{v:02X}" for v in self.bypass_mask.to_bytes(10, "big"))
+            return fixture.replace("PART=00,00,00,00", f"PART={raw}").replace(
+                "BYPASS=00,00,00,00,00,00,00,00,00,00", f"BYPASS={bypass}"
+            )
+
         async def reply(message):
             # Fragment replies, including CRLF and multibyte characters.
             for part in message.encode("utf-8"):
@@ -133,7 +145,7 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             if self.mode == "denied":
                 await reply("ERROR:Acces Denied\r\n")
                 return
-            await reply(STATUS + "\r\n")
+            await reply(snapshot() + "\r\n")
             while raw := await reader.readline():
                 cmd = raw.decode().strip()
                 self.commands.append(cmd)
@@ -141,10 +153,26 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
                     continue
                 if self.mode == "disconnect":
                     return
-                if cmd == "partition=1" and self.mode != "wrong_partition":
-                    await reply(P1)
-                elif cmd.startswith("partition=") or cmd == "status":
-                    await reply(STATUS)
+                if cmd.startswith("partition="):
+                    selected = 2 if self.mode == "wrong_partition" else int(cmd.split("=")[1])
+                    await reply(snapshot())
+                elif cmd == "status":
+                    await reply(snapshot())
+                elif cmd.split("=")[0] in ("arm", "home", "disarm", "bypass_on", "bypass_off"):
+                    action, raw = cmd.split("=")
+                    if self.mode == "reject_control":
+                        await reply("ERROR:Open Zones\r\n")
+                        return
+                    if self.mode != "ignore_control":
+                        if action in ("arm", "home", "disarm"):
+                            self.arm_modes[int(raw)-1] = {"arm": 8, "home": 14, "disarm": 0}[action]
+                        elif action == "bypass_on":
+                            self.bypass_mask |= 1 << (int(raw)-1)
+                        else:
+                            self.bypass_mask &= ~(1 << (int(raw)-1))
+                    if self.mode == "drop_control_reply":
+                        return
+                    await reply(snapshot())
                 elif cmd.startswith("zones="):
                     await reply("#ZonesStart#\r\n 4 Ζώνη  4\r\n#ZonesEnd#\r\n")
                 elif cmd == "unique":
@@ -268,6 +296,64 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await anext(updates)).status.partition, 2)
             self.mode = "disconnect"
             self.assertEqual((await anext(updates)).retry_in, 0.01)
+
+    async def test_verified_alarm_modes(self):
+        await self.client.connect()
+        for state in ("armed_away", "armed_home", "disarmed"):
+            result = await self.client.set_alarm_state(2, state)
+            self.assertEqual(result.partition_states, {1: "disarmed", 2: state})
+        self.assertEqual(self.commands.count("arm=2"), 1)
+        self.assertEqual(self.commands.count("home=2"), 1)
+        self.assertEqual(self.commands.count("disarm=2"), 1)
+
+    async def test_verified_bypass(self):
+        await self.client.connect()
+        for desired in (True, False):
+            status = await self.client.set_zone_bypass(2, 17, desired)
+            zone = next(z for z in status.zones if z.number == 17)
+            self.assertEqual(zone.bypassed, desired)
+        self.assertEqual(self.commands.count("bypass_on=17"), 1)
+        self.assertEqual(self.commands.count("bypass_off=17"), 1)
+
+    async def test_unconfigured_zone_not_sent(self):
+        await self.client.connect()
+        with self.assertRaises(ValueError):
+            await self.client.set_zone_bypass(1, 17, True)
+        self.assertNotIn("bypass_on=17", self.commands)
+
+    async def test_control_noop(self):
+        await self.client.connect()
+        await self.client.set_alarm_state(2, "disarmed")
+        self.assertNotIn("disarm=2", self.commands)
+
+    async def test_control_rejection(self):
+        await self.client.connect()
+        self.mode = "reject_control"
+        with self.assertRaises(tcp.TcpCommandRejected):
+            await self.client.set_alarm_state(2, "armed_away")
+        self.assertEqual(self.commands.count("arm=2"), 1)
+
+    async def test_unverified_control_not_replayed(self):
+        await self.client.connect()
+        self.mode = "ignore_control"
+        with self.assertRaises(tcp.TcpCommandUncertain):
+            await self.client.set_alarm_state(2, "armed_away")
+        self.assertEqual(self.commands.count("arm=2"), 1)
+
+    async def test_lost_control_reply_not_replayed(self):
+        await self.client.connect()
+        self.mode = "drop_control_reply"
+        with self.assertRaises(tcp.TcpCommandUncertain):
+            await self.client.set_alarm_state(2, "armed_away")
+        self.mode = "normal"
+        await self.client.connect()
+        self.assertEqual((await self.client.status(2)).partition_states[2], "armed_away")
+        self.assertEqual(self.commands.count("arm=2"), 1)
+
+    async def test_control_and_poll_serialized(self):
+        await self.client.connect()
+        await asyncio.gather(self.client.set_zone_bypass(2, 17, True), self.client.status(1))
+        self.assertEqual(self.commands[-4:], ["partition=2", "bypass_on=17", "partition=2", "partition=1"])
 
     async def test_cancel(self):
         await self.client.connect()
