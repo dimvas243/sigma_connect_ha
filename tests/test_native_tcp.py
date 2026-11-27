@@ -102,7 +102,7 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             if self.mode == "denied":
                 await reply("ERROR:Acces Denied\r\n")
                 return
-            await reply(STATUS)
+            await reply(STATUS + "\r\n")
             while raw := await reader.readline():
                 cmd = raw.decode().strip()
                 self.commands.append(cmd)
@@ -117,7 +117,7 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
                 elif cmd.startswith("zones="):
                     await reply("#ZonesStart#\r\n 4 Ζώνη  4\r\n#ZonesEnd#\r\n")
                 elif cmd == "unique":
-                    await reply("UNIQUE=SIMULATOR-ONLY\r\n")
+                    await reply("\r\nUNIQUE=SIMULATOR-ONLY\r\n")
         finally:
             writer.close()
             await writer.wait_closed()
@@ -131,6 +131,12 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.client.unique(), "SIMULATOR-ONLY")
         self.assertEqual(self.connections, 1)
         self.assertEqual(self.commands.count("code=1234"), 1)
+
+    async def test_identifier_after_status_separator(self):
+        await self.client.connect()
+        self.assertEqual(await self.client.unique(), "SIMULATOR-ONLY")
+        self.assertEqual((await self.client.status(2)).partition, 2)
+        self.assertEqual(self.connections, 1)
 
     async def test_wrong_partition_discards_session(self):
         await self.client.connect()
