@@ -18,7 +18,7 @@
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "native_tcp": "Use port 5052 and a shared keypad PIN. Power readings are unavailable.",
+          "native_tcp": "Use port 5052 and a shared keypad PIN. Battery and AC readings use HTTP port 5053 every 60 seconds.",
           "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
           "partition_1_name": "Native TCP only. Leave empty for the default name.",
           "partition_2_name": "Native TCP only. Leave empty for the default name."
@@ -50,7 +50,7 @@
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "native_tcp": "Use port 5052 and a shared keypad PIN. Power readings are unavailable.",
+          "native_tcp": "Use port 5052 and a shared keypad PIN. Battery and AC readings use HTTP port 5053 every 60 seconds.",
           "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
           "partition_1_name": "Native TCP only. Leave empty for the default name.",
           "partition_2_name": "Native TCP only. Leave empty for the default name."
