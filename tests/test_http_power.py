@@ -52,3 +52,31 @@ class PowerTests(unittest.TestCase):
             login.assert_called_once()
             pin.assert_not_called()
             close.assert_called_once()
+
+class AdditionalPowerTests(unittest.TestCase):
+    def test_public_reader_disables_analytics(self):
+        from sigma_power_test_package import http_power
+        with patch.object(http_power, "HttpPowerClient") as factory:
+            factory.return_value.read_power.return_value = {"battery_volt": 13.8, "ac_power": True}
+            self.assertEqual(http_power.read_http_power("http://example.invalid", "user", "pass", "1234")["battery_volt"], 13.8)
+            factory.assert_called_once_with("http://example.invalid", "user", "pass", "1234", None, send_analytics=False)
+
+    def test_get_soup_and_missing_power_response(self):
+        client = HttpPowerClient("http://example.invalid", "user", "pass", "1234", None, False)
+        with patch.object(client.session, "get") as get:
+            get.return_value.text = "<p>login</p>"
+            self.assertEqual(client._get_soup("/login.html").get_text(), "login")
+            get.assert_called_once_with("http://example.invalid/login.html", timeout=5)
+        with patch.object(SigmaClient._submit_login, "__wrapped__", Mock()), \
+             patch.object(SigmaClient._submit_pin, "__wrapped__", Mock()), \
+             patch.object(SigmaClient.select_partition, "__wrapped__", Mock()), \
+             patch.object(client, "_extract_zones_url", return_value="zones.html"), \
+             patch.object(client.session, "get") as get, \
+             patch.object(client.session, "close") as close, \
+             patch.object(client, "logout") as logout:
+            get.return_value.text = "<p>login</p>"
+            with self.assertRaisesRegex(ValueError, "Power readings missing"):
+                client.read_power()
+            logout.assert_called_once()
+            close.assert_called_once()
+
