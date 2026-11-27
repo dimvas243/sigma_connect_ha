@@ -595,3 +595,81 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class AdditionalValidationTests(unittest.TestCase):
+    def test_malformed_status_records(self):
+        cases = (
+            STATUS + "Partition: 2\r\n",
+            STATUS.replace("Partition: 2", "Partition: 0"),
+            STATUS + "PARMASK=03\r\n",
+            STATUS + "unexpected\r\n",
+            STATUS.replace("ZONES=00,00,00,00,00,00,00,01,00,00", "ZONES=00"),
+            STATUS.replace("PARMASK=03", "PARMASK=01"),
+        )
+        for frame in cases:
+            with self.subTest(frame=frame), self.assertRaises(tcp.TcpProtocolError):
+                tcp.parse_status(frame.splitlines())
+
+    def test_invalid_state_and_client_parameters(self):
+        for value in (-1, 256, True, "08"):
+            with self.assertRaises(ValueError):
+                tcp.decode_partition_state(value)
+        for pin in ("", "abc", "１２３４"):
+            with self.assertRaises(ValueError):
+                tcp.SigmaTcpClient("localhost", pin)
+        for timeout in (0, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                tcp.SigmaTcpClient("localhost", "1234", timeout=timeout)
+
+    def test_malformed_zone_and_history_records(self):
+        for lines in ([], ["#ZonesStart#", "bad", "#ZonesEnd#"]):
+            with self.assertRaises(tcp.TcpProtocolError):
+                tcp.parse_zone_names(lines)
+        with self.assertRaises(ValueError):
+            tcp.parse_history([], "invalid")
+        with self.assertRaises(tcp.TcpProtocolError):
+            tcp.parse_history(["#EventsStart#", "x 27-11-2026 21:37 2 42 Test", "#EventsEnd#"], "events")
+
+    def test_invalid_poller_configuration(self):
+        for partitions in ((), (1, 1), (0,), (9,), (True,)):
+            with self.assertRaises(ValueError):
+                TcpPoller(None, partitions)
+        for interval in (0, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                TcpPoller(None, (1,), interval=interval)
+
+
+class AdditionalAsyncValidationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnected_io_and_invalid_controls(self):
+        client = tcp.SigmaTcpClient("localhost", "1234")
+        with self.assertRaises(tcp.TcpProtocolError):
+            await client._line()
+        with self.assertRaises(tcp.TcpProtocolError):
+            await client._send("status")
+        with self.assertRaises(ValueError):
+            await client.status(0)
+        with self.assertRaises(ValueError):
+            await client.set_alarm_state(1, "invalid")
+        with self.assertRaises(ValueError):
+            await client.set_zone_bypass(1, 0, True)
+
+    async def test_poller_rejects_missing_partition_and_second_consumer(self):
+        from unittest.mock import AsyncMock
+        status = tcp.parse_status(STATUS.splitlines())
+        client = AsyncMock()
+        client.connect.return_value = status
+        client.status.return_value = status
+        for initial in (None, status):
+            poller = TcpPoller(client, (3,))
+            async with aclosing(poller.updates(connected_status=initial)) as updates:
+                with self.assertRaises(ValueError):
+                    await anext(updates)
+            self.assertFalse(poller._running)
+        poller = TcpPoller(client, (2,))
+        async with aclosing(poller.updates(connected_status=status)) as first:
+            await anext(first)
+            async with aclosing(poller.updates()) as second:
+                with self.assertRaises(RuntimeError):
+                    await anext(second)
+        self.assertFalse(poller._running)
+
