@@ -11,11 +11,17 @@
           "password": "Web Interface Password",
           "pin": "Alarm PIN – Partition 1",
           "partition_2_pin": "Alarm PIN – Partition 2",
-          "native_tcp": "Native TCP (experimental)"
+          "native_tcp": "Native TCP (experimental)",
+          "tcp_interval": "Native TCP polling interval (seconds)",
+          "partition_1_name": "Partition 1 device name",
+          "partition_2_name": "Partition 2 device name"
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "native_tcp": "Use port 5052, a shared keypad PIN and a fixed two-second polling cycle. Power readings are unavailable."
+          "native_tcp": "Use port 5052 and a shared keypad PIN. Power readings are unavailable.",
+          "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
+          "partition_1_name": "Native TCP only. Leave empty for the default name.",
+          "partition_2_name": "Native TCP only. Leave empty for the default name."
         }
       }
     },
@@ -36,11 +42,17 @@
           "update_interval": "Status Check Interval (seconds)",
           "enable_analytics": "Send Anonymous Usage Statistics",
           "partition_2_pin": "Alarm PIN – Partition 2",
-          "native_tcp": "Native TCP (experimental)"
+          "native_tcp": "Native TCP (experimental)",
+          "tcp_interval": "Native TCP polling interval (seconds)",
+          "partition_1_name": "Partition 1 device name",
+          "partition_2_name": "Partition 2 device name"
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "native_tcp": "Use port 5052, a shared keypad PIN and a fixed two-second polling cycle. Power readings are unavailable."
+          "native_tcp": "Use port 5052 and a shared keypad PIN. Power readings are unavailable.",
+          "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
+          "partition_1_name": "Native TCP only. Leave empty for the default name.",
+          "partition_2_name": "Native TCP only. Leave empty for the default name."
         }
       }
     }
