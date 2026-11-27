@@ -1,4 +1,4 @@
-"""Experimental read-only IXION application protocol (TCP port 5052).
+"""Experimental IXION application protocol (TCP port 5052).
 
 Framing has been observed on AEOLUS firmware 10.3. Other firmware and
 alarm-triggered response layouts require validation before integration.
@@ -6,6 +6,8 @@ alarm-triggered response layouts require validation before integration.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from collections import deque
 from dataclasses import dataclass
 from datetime import date
 import re
@@ -134,6 +136,45 @@ def parse_zone_names(lines: list[str]) -> dict[int, str]:
     return names
 
 
+class TransactionGate:
+    """Non-preemptive priority gate; FIFO within each priority.
+
+    A queued control overtakes queued polling, never an in-flight frame.
+    Cancellation removes a waiter without touching the active transaction.
+    """
+
+    def __init__(self):
+        self._condition = asyncio.Condition()
+        self._active = False
+        self._controls = deque()
+        self._reads = deque()
+
+    @asynccontextmanager
+    async def hold(self, *, priority=False):
+        queue = self._controls if priority else self._reads
+        ticket = object()
+        async with self._condition:
+            queue.append(ticket)
+            try:
+                await self._condition.wait_for(
+                    lambda: not self._active
+                    and queue[0] is ticket
+                    and (priority or not self._controls)
+                )
+            except BaseException:
+                queue.remove(ticket)
+                self._condition.notify_all()
+                raise
+            queue.popleft()
+            self._active = True
+        try:
+            yield
+        finally:
+            async with self._condition:
+                self._active = False
+                self._condition.notify_all()
+
+
 class SigmaTcpClient:
     """Serialized persistent async session with explicit verified controls.
 
@@ -155,7 +196,7 @@ class SigmaTcpClient:
         self._pin = pin
         self._reader = None
         self._writer = None
-        self._lock = asyncio.Lock()
+        self._gate = TransactionGate()
         self.version = None
 
     async def _close(self):
@@ -169,7 +210,7 @@ class SigmaTcpClient:
                 pass
 
     async def close(self):
-        async with self._lock:
+        async with self._gate.hold(priority=True):
             await self._close()
 
     async def _line(self) -> str:
@@ -240,8 +281,8 @@ class SigmaTcpClient:
         await self._send("code=" + self._pin)
         return await self._status()
 
-    async def _transaction(self, operation, timeout=None):
-        async with self._lock:
+    async def _transaction(self, operation, timeout=None, *, priority=False):
+        async with self._gate.hold(priority=priority):
             try:
                 return await asyncio.wait_for(operation(), self.timeout if timeout is None else timeout)
             except BaseException:
@@ -324,7 +365,7 @@ class SigmaTcpClient:
             return after
 
         try:
-            return await self._transaction(request, self.command_timeout)
+            return await self._transaction(request, self.command_timeout, priority=True)
         except (TcpAuthenticationError, TcpCommandRejected, TcpBusyError):
             raise
         except (TcpProtocolError, OSError, TimeoutError) as exc:
