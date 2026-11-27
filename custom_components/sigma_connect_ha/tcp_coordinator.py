@@ -13,7 +13,7 @@ from .const import DOMAIN, CONF_PIN, CONF_PARTITION_2_PIN
 from .coordinator import sanitize_host
 from .tcp_client import SigmaTcpClient, TcpAuthenticationError, TcpProtocolError
 from .tcp_poller import TcpPoller
-from .tcp_settings import polling_interval
+from .tcp_settings import polling_interval, entry_option
 from .tcp_diagnostics import TcpDiagnostics
 from .http_power import POWER_INTERVAL, read_http_power
 
@@ -69,6 +69,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         self._parts = {}
         self._task = None
         self._power_task = None
+        self.http_power_enabled = entry_option(entry, "tcp_http_power", False) is True
         self._power = {"battery_volt": None, "ac_power": None}
         self._power_failed = False
         self._updates = None
@@ -113,7 +114,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 self._consume(), "Sigma native TCP polling"
             )
 
-        if not self._stopping and self._power_task is None:
+        if self.http_power_enabled and not self._stopping and self._power_task is None:
             self._power_task = self.hass.async_create_background_task(
                 self._consume_power(), "Sigma HTTP power polling"
             )
