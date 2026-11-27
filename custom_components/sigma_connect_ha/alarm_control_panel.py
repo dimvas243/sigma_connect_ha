@@ -169,6 +169,11 @@ class NativeTcpAlarmPanel(PartitionAlarmPanel):
     """Reuse upstream entity IDs with verified asynchronous native operations."""
 
     @property
+    def device_info(self):
+        from .tcp_entity import partition_device_info
+        return partition_device_info(self.entry, self.partition)
+
+    @property
     def alarm_state(self):
         data = self.coordinator.data or {}
         if self.partition == "2":
