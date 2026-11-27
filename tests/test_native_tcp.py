@@ -34,6 +34,52 @@ P1 = STATUS.replace("00,07,7F,C8", "01,F8,00,3F").replace(
 ).replace("Partition: 2", "Partition: 1")
 
 
+from sigma_tcp_test_package.tcp_diagnostics import TcpDiagnostics
+
+
+class TcpDiagnosticsTests(unittest.TestCase):
+    def test_initial_connection_requires_all_partitions(self):
+        d = TcpDiagnostics(partitions=(1, 2))
+        d.success(1, 120.123)
+        self.assertFalse(d.connected)
+        self.assertEqual(d.latency_ms, 120.1)
+        d.success(2, 200)
+        self.assertTrue(d.connected)
+        self.assertEqual(d.recoveries, 0)
+        self.assertEqual(d.samples, 2)
+
+    def test_repeated_failures_count_one_complete_recovery(self):
+        d = TcpDiagnostics(partitions=(1, 2))
+        d.success(1, 100)
+        d.success(2, 100)
+        d.failure("connection", 5)
+        d.failure("busy", 15)
+        self.assertFalse(d.connected)
+        self.assertEqual(d.failures, 2)
+        self.assertIsNone(d.latency_ms)
+        self.assertEqual(d.retry_in, 15)
+        d.success(1, 120)
+        self.assertFalse(d.connected)
+        self.assertEqual(d.recoveries, 0)
+        d.success(2, 150)
+        self.assertTrue(d.connected)
+        self.assertEqual(d.recoveries, 1)
+        self.assertIsNone(d.error)
+        self.assertIsNone(d.retry_in)
+        d.success(2, 160)
+        self.assertEqual(d.recoveries, 1)
+
+    def test_last_success_and_shutdown(self):
+        d = TcpDiagnostics(partitions=(1,))
+        d.success(1, 100)
+        stamp = d.last_success
+        d.failure("stopped", count=False)
+        self.assertEqual(d.snapshot()["last_success"], stamp)
+        self.assertEqual(d.failures, 0)
+        self.assertFalse(d.connected)
+        self.assertIsNotNone(stamp.tzinfo)
+
+
 class NativeSettingsTests(unittest.TestCase):
     def test_default_interval_ignores_http_setting(self):
         entry = types.SimpleNamespace(options={"update_interval": 60}, data={})
