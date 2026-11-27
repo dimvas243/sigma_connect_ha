@@ -13,7 +13,9 @@ from .partition_client import ActionNotAllowedError
 async def async_setup_entry(hass, entry, async_add_entities):
     """Create the Sigma alarm control‑panel entity."""
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    if getattr(coordinator, "partition_ids", ("1",)) == ("1", "2"):
+    if getattr(coordinator, "native_tcp", False) is True:
+        async_add_entities([NativeTcpAlarmPanel(coordinator, entry, p) for p in coordinator.partition_ids])
+    elif getattr(coordinator, "partition_ids", ("1",)) == ("1", "2"):
         async_add_entities([PartitionAlarmPanel(coordinator, entry, part) for part in ("1", "2")])
     else:
         async_add_entities([SigmaAlarmPanel(coordinator, entry)])
@@ -161,3 +163,20 @@ class PartitionAlarmPanel(SigmaAlarmPanel):
 
     async def async_alarm_arm_home(self, code=None):
         await self._async_action("stay")
+
+
+class NativeTcpAlarmPanel(PartitionAlarmPanel):
+    """Reuse upstream entity IDs with verified asynchronous native operations."""
+
+    @property
+    def alarm_state(self):
+        data = self.coordinator.data or {}
+        if self.partition == "2":
+            data = data.get("partition_2") or {}
+        if data.get("status") == "Triggered":
+            return AlarmControlPanelState.TRIGGERED
+        return super().alarm_state
+
+    async def _async_action(self, action):
+        state = {"arm": "armed_away", "stay": "armed_home", "disarm": "disarmed"}[action]
+        await self.coordinator.async_control(int(self.partition), state)
