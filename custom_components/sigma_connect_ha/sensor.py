@@ -8,7 +8,7 @@ from .const import DOMAIN
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    if getattr(coordinator, "partition_ids", ("1",)) == ("1", "2"):
+    if getattr(coordinator, "native_tcp", False) is True or getattr(coordinator, "partition_ids", ("1",)) == ("1", "2"):
         return await _async_setup_partition_sensors(hass, entry, async_add_entities)
     sensors = []
 
@@ -168,5 +168,7 @@ class PartitionSensor(SigmaSensor):
         data = self.coordinator.data or {}
         if self.partition == "2":
             data = data.get("partition_2")
+        if getattr(self.coordinator, "native_tcp", False) is True and self._attr_name in ("Sigma Battery Voltage", "Sigma AC Power"):
+            return False
         return (super().available and data is not None and data.get("available", True)
                 and (not self._requires_zones or data.get("zones_available", True)))
