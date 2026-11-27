@@ -28,7 +28,17 @@ from .const import (
     CONF_ENABLE_ANALYTICS,
     DEFAULT_ENABLE_ANALYTICS,
     CONF_PIN,
+    CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL,
+    CONF_PARTITION_1_NAME, CONF_PARTITION_2_NAME,
 )
+from .tcp_settings import tcp_interval, entry_option
+
+
+def _tcp_interval_validator(value):
+    try:
+        return tcp_interval(value)
+    except ValueError as exc:
+        raise vol.Invalid(str(exc)) from exc
 
 
 class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -48,6 +58,9 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_PASSWORD: user_input[CONF_PASSWORD],
                     CONF_PIN: pin,
                     "native_tcp": user_input.get("native_tcp", False),
+                    CONF_TCP_INTERVAL: user_input.get(CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL),
+                    CONF_PARTITION_1_NAME: user_input.get(CONF_PARTITION_1_NAME, "").strip(),
+                    CONF_PARTITION_2_NAME: user_input.get(CONF_PARTITION_2_NAME, "").strip(),
                     CONF_PARTITION_2_PIN: user_input.get(CONF_PARTITION_2_PIN, "").strip(),
                 },
             )
@@ -55,6 +68,9 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         data_schema = vol.Schema({
             vol.Required(CONF_HOST): str,
             vol.Optional("native_tcp", default=False): bool,
+            vol.Optional(CONF_TCP_INTERVAL, default=DEFAULT_TCP_INTERVAL): vol.All(vol.Coerce(float), vol.Range(min=1.0, max=60.0), _tcp_interval_validator),
+            vol.Optional(CONF_PARTITION_1_NAME, default=""): str,
+            vol.Optional(CONF_PARTITION_2_NAME, default=""): str,
             vol.Required(CONF_USERNAME): str,
             vol.Required(CONF_PASSWORD): str,
             vol.Optional(CONF_PIN, default=""): str,
@@ -90,11 +106,16 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     float(user_input.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)),
                     MIN_PARTITION_UPDATE_INTERVAL,
                 )
+            for key in (CONF_PARTITION_1_NAME, CONF_PARTITION_2_NAME):
+                user_input[key] = user_input.get(key, "").strip()
             return self.async_create_entry(title="", data=user_input)
 
         opts = self._entry.options
         schema = vol.Schema({
             vol.Optional("native_tcp", default=opts.get("native_tcp", self._entry.data.get("native_tcp", False))): bool,
+            vol.Optional(CONF_TCP_INTERVAL, default=entry_option(self._entry, CONF_TCP_INTERVAL, DEFAULT_TCP_INTERVAL)): vol.All(vol.Coerce(float), vol.Range(min=1.0, max=60.0), _tcp_interval_validator),
+            vol.Optional(CONF_PARTITION_1_NAME, default=entry_option(self._entry, CONF_PARTITION_1_NAME, "")): str,
+            vol.Optional(CONF_PARTITION_2_NAME, default=entry_option(self._entry, CONF_PARTITION_2_NAME, "")): str,
             vol.Optional(CONF_PIN, default=opts.get(CONF_PIN, self._entry.data.get(CONF_PIN, ""))): str,
             vol.Optional(CONF_PARTITION_2_PIN, default=opts.get(CONF_PARTITION_2_PIN, self._entry.data.get(CONF_PARTITION_2_PIN, ""))): str,
             vol.Optional(
