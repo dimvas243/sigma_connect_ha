@@ -1,0 +1,54 @@
+"""Power scraper regression tests (requests and beautifulsoup4 required)."""
+import sys
+import types
+from pathlib import Path
+import unittest
+from unittest.mock import patch, Mock
+
+package = types.ModuleType("sigma_power_test_package")
+package.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components/sigma_connect_ha")]
+sys.modules[package.__name__] = package
+
+from sigma_power_test_package.http_power import parse_power, HttpPowerClient
+from sigma_power_test_package.sigma_client import SigmaClient
+
+
+class PowerTests(unittest.TestCase):
+    def test_power_on(self):
+        self.assertEqual(parse_power("Μπαταρία: 13.8 Volt\nΠαροχή 230V: ΝΑΙ"),
+                         {"battery_volt": 13.8, "ac_power": True})
+
+    def test_power_off_and_decimal_comma(self):
+        self.assertEqual(parse_power("Μπαταρία: 12,4 Volt\nΠαροχή 230V: ΟΧΙ"),
+                         {"battery_volt": 12.4, "ac_power": False})
+
+    def test_missing_fields(self):
+        self.assertEqual(parse_power("login"), {"battery_volt": None, "ac_power": None})
+        self.assertIs(parse_power("Παροχή 230V: OXI")["ac_power"], False)
+
+    def test_session_closed_after_success(self):
+        client = HttpPowerClient("http://example.invalid", "user", "pass", "1234", None, False)
+        with patch.object(SigmaClient._submit_login, "__wrapped__", Mock()) as login, \
+             patch.object(SigmaClient._submit_pin, "__wrapped__", Mock()) as pin, \
+             patch.object(SigmaClient.select_partition, "__wrapped__", Mock()) as select, \
+             patch.object(client, "_extract_zones_url", return_value="zones.html"), \
+             patch.object(client.session, "get") as get, \
+             patch.object(client.session, "close") as close, \
+             patch.object(client, "logout"):
+            get.return_value.text = "<p>Μπαταρία: 13.8 Volt</p><p>Παροχή 230V: ΝΑΙ</p>"
+            self.assertEqual(client.read_power()["battery_volt"], 13.8)
+            login.assert_called_once_with(client)
+            pin.assert_called_once_with(client)
+            select.assert_called_once_with(client, "1")
+            close.assert_called_once()
+
+    def test_login_failure_does_not_retry_or_submit_pin(self):
+        client = HttpPowerClient("http://example.invalid", "user", "pass", "1234", None, False)
+        with patch.object(SigmaClient._submit_login, "__wrapped__", Mock(side_effect=ValueError)) as login, \
+             patch.object(SigmaClient._submit_pin, "__wrapped__", Mock()) as pin, \
+             patch.object(client.session, "close") as close:
+            with self.assertRaises(ValueError):
+                client.read_power()
+            login.assert_called_once()
+            pin.assert_not_called()
+            close.assert_called_once()
