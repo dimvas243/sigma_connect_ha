@@ -34,14 +34,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.async_config_entry_first_refresh()
 
     # ---- mandatory: register one device so HA shows a card ----
-    dr.async_get(hass).async_get_or_create(
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, entry.entry_id)},
         manufacturer="Sigma",
         name="Sigma Alarm",
         model="Ixion",
-        sw_version="1.0.0",
+        sw_version=coordinator.client.version if native_tcp else "1.0.0",
     )
+
+    if native_tcp:
+        from .tcp_entity import partition_device_info
+        for partition in coordinator.partition_ids:
+            registry.async_get_or_create(
+                config_entry_id=entry.entry_id,
+                **partition_device_info(entry, partition),
+            )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "coordinator": coordinator,
@@ -49,7 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
 
     # ---- forward exactly once (duplicates hide the tile) ----
-    platforms = PLATFORMS + ["switch"] if native_tcp else PLATFORMS
+    platforms = PLATFORMS + ["switch", "binary_sensor"] if native_tcp else PLATFORMS
     try:
         await hass.config_entries.async_forward_entry_setups(entry, platforms)
         if native_tcp:
@@ -65,7 +74,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
     native_tcp = getattr(coordinator, "native_tcp", False) is True
-    platforms = PLATFORMS + ["switch"] if native_tcp else PLATFORMS
+    platforms = PLATFORMS + ["switch", "binary_sensor"] if native_tcp else PLATFORMS
     unload_ok = await hass.config_entries.async_unload_platforms(entry, platforms)
     if unload_ok:
         if native_tcp:
