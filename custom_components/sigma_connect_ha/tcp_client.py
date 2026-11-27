@@ -15,6 +15,10 @@ class TcpProtocolError(Exception):
     """Unexpected or incomplete panel response."""
 
 
+class TcpBusyError(TcpProtocolError):
+    """Panel is occupied by another client."""
+
+
 class TcpAuthenticationError(TcpProtocolError):
     """Panel rejected authentication."""
 
@@ -141,8 +145,11 @@ class SigmaTcpClient:
         except (UnicodeError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             raise TcpProtocolError("Invalid or incomplete panel line") from None
         if line.startswith("ERROR:"):
-            if "Acces Denied" in line or "Security Code" in line or "blocked" in line:
+            reason = line.casefold()
+            if any(word in reason for word in ("acces denied", "access denied", "security code", "blocked")):
                 raise TcpAuthenticationError("Panel rejected access")
+            if "busy" in reason:
+                raise TcpBusyError("Panel busy")
             raise TcpProtocolError("Panel returned an error")
         return line
 
