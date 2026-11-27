@@ -230,6 +230,16 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             backoff_initial=0.01, backoff_max=0.04, busy_min=0.02,
         )
 
+    async def test_poller_reuses_discovery_connection(self):
+        initial = await self.client.connect()
+        await self.client.zone_names(1)
+        async with aclosing(self.poller().updates(connected_status=initial)) as updates:
+            self.assertEqual((await anext(updates)).status.partition, 1)
+            self.assertEqual((await anext(updates)).status.partition, 2)
+            self.assertEqual(self.connections, 1)
+            self.assertEqual(self.commands.count("code=1234"), 1)
+        self.assertIsNone(self.client._writer)
+
     async def test_poller_recovers_disconnect(self):
         async with aclosing(self.poller().updates()) as updates:
             first = await anext(updates)
