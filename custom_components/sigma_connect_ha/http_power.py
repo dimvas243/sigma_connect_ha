@@ -10,6 +10,11 @@ from .sigma_client import SigmaClient
 POWER_INTERVAL = 60
 
 
+def read_http_power(base_url, username, password, pin):
+    client = HttpPowerClient(base_url, username, password, pin, None, send_analytics=False)
+    return client.read_power()
+
+
 def parse_power(text):
     battery = re.search(r"Μπαταρία:\s*([0-9]+(?:[.,][0-9]+)?)\s*Volt", text, re.I)
     ac = re.search(r"Παροχή\s*230V:\s*(ΝΑΙ|NAI|ΟΧΙ|OXI|Yes|No)\b", text, re.I)
@@ -54,6 +59,6 @@ class HttpPowerClient(SigmaClient):
                 raise ValueError("Power readings missing from web response")
             return result
         finally:
-            self.logout()
+            if self._session_authenticated:
+                self.logout()
             self.session.close()
-            self.session = self._create_session()
