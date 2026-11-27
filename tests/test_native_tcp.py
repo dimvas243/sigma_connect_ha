@@ -91,6 +91,59 @@ class ParserTests(unittest.TestCase):
             tcp.parse_zone_names(["#ZonesStart#", "4 a", "4 b", "#ZonesEnd#"])
 
 
+class TransactionGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_overtakes_queued_poll(self):
+        gate = tcp.TransactionGate()
+        order = []
+
+        async def work(label, priority=False):
+            async with gate.hold(priority=priority):
+                order.append(label)
+
+        async with gate.hold():
+            pending_read = asyncio.create_task(work("poll"))
+            await asyncio.sleep(0)
+            first = asyncio.create_task(work("control1", True))
+            second = asyncio.create_task(work("control2", True))
+            await asyncio.sleep(0)
+            self.assertEqual(order, [])
+        await asyncio.gather(pending_read, first, second)
+        self.assertEqual(order, ["control1", "control2", "poll"])
+
+    async def test_cancelled_priority_waiter_does_not_block_poll(self):
+        gate = tcp.TransactionGate()
+        async with gate.hold():
+            async def wait():
+                async with gate.hold(priority=True):
+                    self.fail("Cancelled waiter acquired gate")
+            task = asyncio.create_task(wait())
+            await asyncio.sleep(0)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        async with asyncio.timeout(1):
+            async with gate.hold():
+                pass
+
+    async def test_cancelled_active_holder_releases_gate(self):
+        gate = tcp.TransactionGate()
+        started = asyncio.Event()
+
+        async def work():
+            async with gate.hold():
+                started.set()
+                await asyncio.Event().wait()
+
+        task = asyncio.create_task(work())
+        await started.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        async with asyncio.timeout(1):
+            async with gate.hold(priority=True):
+                pass
+
+
 class SocketTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.commands = []
