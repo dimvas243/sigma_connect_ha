@@ -23,9 +23,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     integration = await async_get_integration(hass, "sigma_connect_ha")
     version = integration.manifest.get("version", "unknown")
 
-    coordinator = SigmaCoordinator(hass, entry)
-    coordinator.client._config["version"] = version
-    await coordinator.async_config_entry_first_refresh()
+    native_tcp = entry.options.get("native_tcp", entry.data.get("native_tcp", False))
+    if native_tcp:
+        from .tcp_coordinator import SigmaTcpCoordinator
+        coordinator = SigmaTcpCoordinator(hass, entry)
+        await coordinator.async_start()
+    else:
+        coordinator = SigmaCoordinator(hass, entry)
+        coordinator.client._config["version"] = version
+        await coordinator.async_config_entry_first_refresh()
 
     # ---- mandatory: register one device so HA shows a card ----
     dr.async_get(hass).async_get_or_create(
@@ -43,12 +49,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
 
     # ---- forward exactly once (duplicates hide the tile) ----
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    platforms = PLATFORMS + ["switch"] if native_tcp else PLATFORMS
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, platforms)
+        if native_tcp:
+            coordinator.async_begin_polling()
+    except BaseException:
+        if native_tcp:
+            await coordinator.async_stop()
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        raise
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    native_tcp = getattr(coordinator, "native_tcp", False) is True
+    platforms = PLATFORMS + ["switch"] if native_tcp else PLATFORMS
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, platforms)
     if unload_ok:
+        if native_tcp:
+            await coordinator.async_stop()
         hass.data[DOMAIN].pop(entry.entry_id)
     return unload_ok
