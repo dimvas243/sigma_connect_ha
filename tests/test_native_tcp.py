@@ -413,6 +413,18 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.status(2)).partition_states[2], "armed_away")
         self.assertEqual(self.commands.count("arm=2"), 1)
 
+    async def test_queued_control_precedes_poll_on_wire(self):
+        await self.client.connect()
+        async with self.client._gate.hold():
+            poll = asyncio.create_task(self.client.status(1))
+            await asyncio.sleep(0)
+            control = asyncio.create_task(self.client.set_alarm_state(2, "armed_away"))
+            await asyncio.sleep(0)
+        await asyncio.gather(poll, control)
+        self.assertEqual(self.commands[-4:], [
+            "partition=2", "arm=2", "partition=2", "partition=1",
+        ])
+
     async def test_control_and_poll_serialized(self):
         await self.client.connect()
         await asyncio.gather(self.client.set_zone_bypass(2, 17, True), self.client.status(1))
