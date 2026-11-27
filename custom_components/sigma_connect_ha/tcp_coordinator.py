@@ -14,6 +14,7 @@ from .coordinator import sanitize_host
 from .tcp_client import SigmaTcpClient, TcpAuthenticationError, TcpProtocolError
 from .tcp_poller import TcpPoller
 from .tcp_settings import polling_interval
+from .tcp_diagnostics import TcpDiagnostics
 
 _LOGGER = logging.getLogger(__name__)
 STATE_LABELS = {
@@ -61,6 +62,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             self.client = SigmaTcpClient(sanitize_host(entry.data[CONF_HOST]), pin)
         except ValueError as exc:
             raise ConfigEntryAuthFailed("Native TCP requires a numeric keypad PIN") from exc
+        self.diagnostics = TcpDiagnostics()
         self.partition_ids = ()
         self._names = {}
         self._parts = {}
@@ -76,6 +78,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             if initial.partitions not in ((1,), (1, 2)):
                 raise ConfigEntryNotReady("Native TCP currently supports partitions 1 and 2")
             self.partition_ids = tuple(str(p) for p in initial.partitions)
+            self.diagnostics.partitions = initial.partitions
             for p in initial.partitions:
                 self._names[p] = await self.client.zone_names(p)
             self._updates = TcpPoller(
@@ -87,6 +90,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                     raise ConfigEntryAuthFailed("Alarm rejected authentication")
                 if update.status is None or update.status.partition != p:
                     raise ConfigEntryNotReady("Native TCP initial poll failed")
+                self.diagnostics.success(p, update.elapsed_ms)
                 self._parts[p] = adapt_status(update.status, self._names[p])
             self._publish()
         except TcpAuthenticationError as exc:
@@ -109,9 +113,11 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         data = dict(self._parts.get(1, {}))
         if 2 in self._parts:
             data["partition_2"] = dict(self._parts[2])
+        data["tcp_diagnostics"] = self.diagnostics.snapshot()
         self.async_set_updated_data(data)
 
-    def _unavailable(self):
+    def _unavailable(self, error="control", retry_in=None, *, count=False):
+        self.diagnostics.failure(error, retry_in, count=count)
         self._parts = {
             p: {**data, "available": False, "zones_available": False}
             for p, data in self._parts.items()
@@ -129,16 +135,17 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             async with aclosing(self._updates) as updates:
                 async for update in updates:
                     if update.status is None:
-                        self._unavailable()
+                        self._unavailable(update.error, update.retry_in, count=True)
                     else:
+                        self.diagnostics.success(update.status.partition, update.elapsed_ms)
                         self._accept(update.status)
         except TcpAuthenticationError:
-            self._unavailable()
+            self._unavailable("authentication")
             _LOGGER.error("Native TCP authentication rejected; correct the PIN in options and reload")
         except asyncio.CancelledError:
             raise
         except Exception:
-            self._unavailable()
+            self._unavailable("poller_stopped")
             _LOGGER.exception("Native TCP polling stopped")
 
     async def async_control(self, partition, state):
@@ -181,4 +188,4 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 await self._updates.aclose()
                 self._updates = None
             await self.client.close()
-            self._unavailable()
+            self._unavailable("stopped")
