@@ -176,6 +176,15 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 raise
             self._accept(result)
 
+    async def async_history(self, partition, kind, *, start=1, day=None):
+        """Return one history page without updating entities or recording history."""
+        if self._stopping or not self._parts.get(partition, {}).get("available"):
+            raise HomeAssistantError("Sigma partition unavailable")
+        try:
+            return await self.client.history(partition, kind, start=start, day=day)
+        except (TcpProtocolError, OSError, TimeoutError, ValueError) as exc:
+            raise HomeAssistantError("Sigma history request failed") from exc
+
     async def async_stop(self):
         """Reject new actions and let an in-flight control finish before closing."""
         self._stopping = True
