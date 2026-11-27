@@ -22,6 +22,7 @@ class PollUpdate:
     status: PanelStatus | None = None
     error: str | None = None
     retry_in: float | None = None
+    elapsed_ms: float | None = None
 
 
 class TcpPoller:
@@ -88,8 +89,9 @@ class TcpPoller:
 
                     started = loop.time()
                     for partition in self.partitions:
+                        request_started = loop.time()
                         status = await self.client.status(partition)
-                        yield PollUpdate(status=status)
+                        yield PollUpdate(status=status, elapsed_ms=(loop.time() - request_started) * 1000)
                     delay = self.backoff_initial
                     await asyncio.sleep(max(0, self.interval - (loop.time() - started)))
                 except TcpAuthenticationError:
