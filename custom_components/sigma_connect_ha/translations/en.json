@@ -26,7 +26,8 @@
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect"
+      "cannot_connect": "Failed to connect",
+      "invalid_tcp_interval": "Enter a finite interval between 1 and 60 seconds."
     },
     "abort": {
       "already_configured": "This alarm is already configured."
@@ -55,6 +56,9 @@
           "partition_2_name": "Native TCP only. Leave empty for the default name."
         }
       }
+    },
+    "error": {
+      "invalid_tcp_interval": "Enter a finite interval between 1 and 60 seconds."
     }
   }
 }
