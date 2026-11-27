@@ -201,3 +201,30 @@ class TestConfigFlowOptionsHandler:
         handler = SigmaAlarmConfigFlow.async_get_options_flow(mock_config_entry)
 
         assert isinstance(handler, OptionsFlowHandler)
+
+@pytest.mark.asyncio
+async def test_native_forms_can_be_serialized(mock_config_entry):
+    from voluptuous_serialize import convert
+    from homeassistant.helpers import config_validation as cv
+
+    flow = SigmaAlarmConfigFlow()
+    flow.hass = MagicMock()
+    options = OptionsFlowHandler(mock_config_entry)
+    options.hass = flow.hass
+    for result in (await flow.async_step_user(), await options.async_step_init()):
+        fields = convert(result["data_schema"], custom_serializer=cv.custom_serializer)
+        interval = next(field for field in fields if field["name"] == "tcp_interval")
+        assert interval["default"] == 2.0
+
+
+@pytest.mark.asyncio
+async def test_invalid_native_intervals(mock_config_entry):
+    flow = SigmaAlarmConfigFlow()
+    flow.hass = MagicMock()
+    options = OptionsFlowHandler(mock_config_entry)
+    options.hass = flow.hass
+    for invalid in (float("nan"), 0, 61):
+        result = await flow.async_step_user({"tcp_interval": invalid})
+        assert result["errors"]["tcp_interval"] == "invalid_tcp_interval"
+        result = await options.async_step_init({"tcp_interval": invalid})
+        assert result["errors"]["tcp_interval"] == "invalid_tcp_interval"
