@@ -18,6 +18,7 @@ sys.modules[spec.name] = tcp
 spec.loader.exec_module(tcp)
 from sigma_tcp_test_package.tcp_poller import TcpPoller
 from sigma_tcp_test_package.tcp_entity import panel_device_info, partition_device_info, zone_unique_id
+from sigma_tcp_test_package.tcp_settings import polling_interval, partition_name, tcp_interval
 
 STATUS = (
     "PARMASK=03\r\nPART=00,00,00,00\r\n"
@@ -33,9 +34,42 @@ P1 = STATUS.replace("00,07,7F,C8", "01,F8,00,3F").replace(
 ).replace("Partition: 2", "Partition: 1")
 
 
+class NativeSettingsTests(unittest.TestCase):
+    def test_default_interval_ignores_http_setting(self):
+        entry = types.SimpleNamespace(options={"update_interval": 60}, data={})
+        self.assertEqual(polling_interval(entry), 2.0)
+
+    def test_options_override_initial_settings(self):
+        entry = types.SimpleNamespace(options={"tcp_interval": 3.5}, data={"tcp_interval": 5})
+        self.assertEqual(polling_interval(entry), 3.5)
+        entry.options.clear()
+        self.assertEqual(polling_interval(entry), 5.0)
+
+    def test_interval_validation(self):
+        for invalid in (0, 0.9, 61, float("nan"), float("inf"), None, True, "bad"):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                tcp_interval(invalid)
+        self.assertEqual(tcp_interval(1), 1.0)
+        self.assertEqual(tcp_interval(60), 60.0)
+
+    def test_partition_labels_preserve_identity(self):
+        entry = types.SimpleNamespace(
+            entry_id="example", data={"partition_1_name": "Ground floor"},
+            options={"partition_2_name": "  First floor  "},
+        )
+        before = partition_device_info(entry, "2")
+        self.assertEqual(partition_name(entry, 1), "Ground floor")
+        self.assertEqual(before["name"], "First floor")
+        entry.options["partition_2_name"] = " "
+        after = partition_device_info(entry, "2")
+        self.assertEqual(after["name"], "Sigma Alarm Partition 2")
+        self.assertEqual(before["identifiers"], after["identifiers"])
+        self.assertEqual(before["via_device"], after["via_device"])
+
+
 class EntityMetadataTests(unittest.TestCase):
     def test_partition_devices_are_distinct_children(self):
-        entry = types.SimpleNamespace(entry_id="example")
+        entry = types.SimpleNamespace(entry_id="example", options={}, data={})
         first = partition_device_info(entry, "1")
         second = partition_device_info(entry, "2")
         self.assertNotEqual(first["identifiers"], second["identifiers"])
@@ -43,7 +77,7 @@ class EntityMetadataTests(unittest.TestCase):
         self.assertEqual(first["via_device"], second["via_device"])
 
     def test_zone_identifier_is_stable_and_partition_specific(self):
-        entry = types.SimpleNamespace(entry_id="example")
+        entry = types.SimpleNamespace(entry_id="example", options={}, data={})
         self.assertEqual(zone_unique_id(entry, "1", "04", "opening"),
                          zone_unique_id(entry, "1", 4, "opening"))
         self.assertNotEqual(zone_unique_id(entry, "1", 4, "opening"),
@@ -52,7 +86,7 @@ class EntityMetadataTests(unittest.TestCase):
                          "sigma_connect_ha_example_p2_zone_17_bypass_control")
 
     def test_firmware_metadata_comes_from_handshake(self):
-        entry = types.SimpleNamespace(entry_id="example")
+        entry = types.SimpleNamespace(entry_id="example", options={}, data={})
         coordinator = types.SimpleNamespace(client=types.SimpleNamespace(version="10.3"))
         self.assertEqual(panel_device_info(coordinator, entry)["sw_version"], "10.3")
 
