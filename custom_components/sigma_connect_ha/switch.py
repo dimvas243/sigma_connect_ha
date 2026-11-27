@@ -3,6 +3,7 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .tcp_entity import partition_device_info, zone_unique_id
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -22,7 +23,7 @@ class SigmaBypassSwitch(CoordinatorEntity, SwitchEntity):
         self.partition = partition
         self.zone = zone["zone"]
         self._attr_name = f"Sigma P{partition} Zone {self.zone} - {zone['description']} Bypass Control"
-        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_p{partition}_zone_{self.zone}_bypass_control"
+        self._attr_unique_id = zone_unique_id(entry, partition, self.zone, "bypass_control")
 
     @property
     def _part(self):
@@ -45,7 +46,7 @@ class SigmaBypassSwitch(CoordinatorEntity, SwitchEntity):
 
     @property
     def device_info(self):
-        return {"identifiers": {(DOMAIN, self.entry.entry_id)}}
+        return partition_device_info(self.entry, self.partition)
 
     async def async_turn_on(self, **kwargs):
         await self.coordinator.async_bypass(int(self.partition), int(self.zone), True)
