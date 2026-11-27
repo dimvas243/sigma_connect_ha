@@ -17,7 +17,7 @@ This is a standalone read-only client, not yet wired into Home Assistant. The ex
 
 The client uses asyncio streams, serializes transactions, closes the connection on timeout, cancellation or invalid response, and never automatically retries authentication. It does not log raw replies, PINs or hardware identifiers.
 
-The current status framing assumes a PARMASK start and a complete THERM final line, as observed on firmware 10.3. Other firmware, optional alarm fields appearing after THERM, alternate encodings, unexpected unsolicited frames and multi-PIN sessions require further validation. Partition state bytes are deliberately not interpreted yet. No alarm controls, history queries, reconnect scheduling or Home Assistant configuration changes are implemented.
+The current status framing assumes a PARMASK start and a complete THERM final line, as observed on firmware 10.3. Other firmware, optional alarm fields appearing after THERM, alternate encodings, unexpected unsolicited frames and multi-PIN sessions require further validation. Partition state bytes are deliberately not interpreted yet. No alarm controls, history queries or Home Assistant configuration changes are implemented. The separate TcpPoller implements reconnect scheduling for a single authorized PIN.
 
 TCP is unencrypted; use only on a trusted local network. Never expose the panel port to the internet. Use only authorized keypad credentials.
 
@@ -33,7 +33,13 @@ The tests use a loopback TCP simulator with synthetic credentials and identifier
 
 ## Next steps
 
-1. Run simulator tests and test the new client against firmware 10.3.
-2. Add fixed-period two-second polling, reconnect backoff and explicit multi-PIN handling.
+1. Hardware validation on firmware 10.3 completed: 1799 cycles, 3598 requests, zero overruns, 445 ms mean latency in the one-hour test.
+2. Validate the new recovery service; explicit multi-PIN handling remains pending.
 3. Integrate as an optional transport while preserving existing entity IDs and HTTP compatibility.
 4. Validate alarm status, history and controls independently before enabling them.
+
+## Recovery validation
+
+The poller targets a two-second total sweep, retries transport failures with 5–120 second exponential backoff and waits at least 15 seconds for busy responses. Explicit authentication rejection stops the iterator. Only a complete successful sweep resets backoff. The consumer must close the iterator and treat missing data as unavailable until refreshed.
+
+Run the simulator tests again, then use the live diagnostic with the --recover option and explicit partition selection. Temporarily interrupt the test computer's LAN connection, not the panel or monitoring service, and restore it. Verify unavailable and restored messages. Do not intentionally submit an incorrect PIN on hardware; use the simulator for that case.
