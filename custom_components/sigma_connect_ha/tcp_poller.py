@@ -81,6 +81,7 @@ class TcpPoller:
         loop = asyncio.get_running_loop()
         delay = self.backoff_initial
         connected = connected_status is not None
+        order = self.partitions
         try:
             if not self.scoped_pins and connected_status is not None and not set(self.partitions) <= set(connected_status.partitions):
                 raise ValueError("Configured partition not advertised")
@@ -94,11 +95,15 @@ class TcpPoller:
                         connected = True
 
                     started = loop.time()
-                    for partition in self.partitions:
+                    for partition in order:
                         request_started = loop.time()
                         status = await self.client.status(partition)
                         yield PollUpdate(status=status, elapsed_ms=(loop.time() - request_started) * 1000)
                     delay = self.backoff_initial
+                    # With distinct PINs, start the next sweep on the session
+                    # already authenticated, reducing logins to one per sweep.
+                    if self.scoped_pins:
+                        order = order[::-1]
                     if after_sweep is not None and await after_sweep():
                         connected = False
                         continue
