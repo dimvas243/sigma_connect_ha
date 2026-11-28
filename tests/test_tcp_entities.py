@@ -47,7 +47,10 @@ async def test_binary_sensors(native_entities):
     assert first.device_info != second.device_info
     assert connection.device_info["sw_version"] == "10.3"
     assert connection.is_on
-    assert connection.extra_state_attributes["successful_samples"] == 5
+    assert "successful_samples" not in connection.extra_state_attributes
+    before = connection.extra_state_attributes
+    c.data["tcp_diagnostics"]["samples"] += 1
+    assert connection.extra_state_attributes == before
     c.data["partition_2"]["zones_available"] = False
     assert not second.available and second.is_on is None
     assert second.extra_state_attributes == {}
@@ -109,6 +112,10 @@ async def test_legacy_power_and_diagnostic_sensors(native_entities):
     assert not battery.available
     latency = by_name["TCP response latency"]
     assert latency.native_value == 100
+    assert not latency.entity_registry_enabled_default
+    assert not by_name["TCP last successful poll"].entity_registry_enabled_default
+    assert by_name["TCP poll failures"].entity_registry_enabled_default
+    assert by_name["TCP recoveries"].entity_registry_enabled_default
     assert latency.device_info["sw_version"] == "10.3"
     c.data["partition_2"]["zones_available"] = False
     zone = by_name["Sigma Partition 2 Zone 04 -  Status"]
