@@ -411,7 +411,7 @@ class SigmaTcpClient:
                     return parse_history(lines, kind)
             raise TcpProtocolError("History response exceeds line limit")
 
-        return await self._transaction(request, self.status_timeout)
+        return await self._transaction(request, self.status_timeout, partition=partition)
 
     async def unique(self) -> str:
         async def request():
