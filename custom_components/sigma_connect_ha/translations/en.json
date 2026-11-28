@@ -18,8 +18,8 @@
           "tcp_http_power": "HTTP power monitoring (experimental)"
         },
         "data_description": {
-          "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "native_tcp": "Use port 5052 and a shared keypad PIN.",
+          "partition_2_pin": "Optional. For native TCP, leave empty to discover partitions accessible with the first PIN. Enter a different valid PIN only for independent partition access (experimental).",
+          "native_tcp": "Use port 5052. Supports a shared keypad PIN or separate partition PINs (experimental).",
           "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
           "partition_1_name": "Native TCP only. Leave empty for the default name.",
           "partition_2_name": "Native TCP only. Leave empty for the default name.",
@@ -52,8 +52,8 @@
           "tcp_http_power": "HTTP power monitoring (experimental)"
         },
         "data_description": {
-          "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "native_tcp": "Use port 5052 and a shared keypad PIN.",
+          "partition_2_pin": "Optional. For native TCP, leave empty to discover partitions accessible with the first PIN. Enter a different valid PIN only for independent partition access (experimental).",
+          "native_tcp": "Use port 5052. Supports a shared keypad PIN or separate partition PINs (experimental).",
           "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
           "partition_1_name": "Native TCP only. Leave empty for the default name.",
           "partition_2_name": "Native TCP only. Leave empty for the default name.",
