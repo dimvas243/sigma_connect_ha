@@ -40,6 +40,7 @@ class TcpPoller:
         backoff_initial: float = 5,
         backoff_max: float = 120,
         busy_min: float = 15,
+        scoped_pins: bool = False,
     ):
         if (
             not partitions
@@ -60,6 +61,7 @@ class TcpPoller:
         self.backoff_initial = backoff_initial
         self.backoff_max = backoff_max
         self.busy_min = busy_min
+        self.scoped_pins = scoped_pins
         self._running = False
 
     async def updates(self, *, connected_status: PanelStatus | None = None,
@@ -80,13 +82,13 @@ class TcpPoller:
         delay = self.backoff_initial
         connected = connected_status is not None
         try:
-            if connected_status is not None and not set(self.partitions) <= set(connected_status.partitions):
+            if not self.scoped_pins and connected_status is not None and not set(self.partitions) <= set(connected_status.partitions):
                 raise ValueError("Configured partition not advertised")
             while True:
                 try:
                     if not connected:
                         initial = await self.client.connect()
-                        if not set(self.partitions) <= set(initial.partitions):
+                        if not self.scoped_pins and not set(self.partitions) <= set(initial.partitions):
                             # Configuration error, not a transient transport fault.
                             raise ValueError("Configured partition not advertised")
                         connected = True
