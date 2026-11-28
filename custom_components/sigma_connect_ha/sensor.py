@@ -204,6 +204,9 @@ class TcpDiagnosticSensor(CoordinatorEntity, SensorEntity):
         super().__init__(coordinator)
         self.entry = entry
         self.key = key
+        # Per-poll latency and timestamps are troubleshooting tools, not
+        # default recorder traffic. Failure/recovery counters stay enabled.
+        self._attr_entity_registry_enabled_default = key not in ("latency_ms", "last_success")
         self._attr_name = name
         self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_tcp_{key}"
         self._attr_device_class = device_class
