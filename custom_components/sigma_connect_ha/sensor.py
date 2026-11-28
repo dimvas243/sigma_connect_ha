@@ -155,6 +155,11 @@ class PartitionSensor(SigmaSensor):
         super().__init__(coordinator, entry, name, value_fn, unit)
         self.partition = partition
         self._requires_zones = requires_zones
+        # Keep the registry IDs for compatibility, but prefer the native
+        # opening sensors, bypass switches and alarm control panels.
+        redundant = requires_zones or name in ("Alarm Status", "Partition 2 Alarm Status")
+        if getattr(coordinator, "native_tcp", False) is True and redundant:
+            self._attr_entity_registry_enabled_default = False
 
     @property
     def device_info(self):
