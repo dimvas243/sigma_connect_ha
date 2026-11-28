@@ -56,11 +56,10 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         pin = (entry.options.get(CONF_PIN) or entry.data.get(CONF_PIN)
                or entry.data.get(CONF_PASSWORD, "")).strip()
         second = entry.options.get(CONF_PARTITION_2_PIN, entry.data.get(CONF_PARTITION_2_PIN, "")).strip()
-        if second and second != pin:
-            raise ConfigEntryNotReady("Native TCP currently requires a shared PIN; disable TCP or correct the options")
+        self.scoped_pins = bool(second and second != pin)
         self.pin = pin
         try:
-            self.client = SigmaTcpClient(sanitize_host(entry.data[CONF_HOST]), pin)
+            self.client = SigmaTcpClient(sanitize_host(entry.data[CONF_HOST]), pin, second_pin=second)
         except ValueError as exc:
             raise ConfigEntryAuthFailed("Native TCP requires a numeric keypad PIN") from exc
         self.diagnostics = TcpDiagnostics()
@@ -85,7 +84,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             # PARMASK can advertise an unused secondary partition. Only a
             # successful status response with an empty configured MASK proves
             # it is empty; unnamed, closed or bypassed zones still count.
-            partitions = initial.partitions
+            partitions = (1, 2) if self.scoped_pins else initial.partitions
             if 2 in partitions:
                 secondary = await self.client.status(2)
                 if secondary.partition != 2:
@@ -97,7 +96,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             for p in partitions:
                 self._names[p] = await self.client.zone_names(p)
             self._updates = TcpPoller(
-                self.client, partitions, interval=self.poll_interval
+                self.client, partitions, interval=self.poll_interval, scoped_pins=self.scoped_pins
             ).updates(connected_status=initial, after_sweep=self._maybe_read_power if self.http_power_enabled else None)
             for p in partitions:
                 update = await anext(self._updates)
