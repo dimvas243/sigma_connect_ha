@@ -358,3 +358,23 @@ async def test_explicit_second_pin_discovers_partition_outside_primary_mask(nati
         assert c.data["tcp_diagnostics"]["connected"]
     finally:
         await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_hybrid_updates_panel_metadata_without_extra_reads(native, monkeypatch):
+    c = native
+    c.http_power_enabled = True
+    await c.async_start()
+    info = {"model": "AEOLUS", "sw_version": "10.3", "hw_version": "Ixion 1.3.9"}
+    c.hass.async_add_executor_job = AsyncMock(return_value={
+        "battery_volt": 13.5, "ac_power": True, "panel_info": info})
+    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, sleep=AsyncMock()))
+    try:
+        with patch("homeassistant.helpers.device_registry.async_get") as registry:
+            assert await c._maybe_read_power()
+            assert c.panel_info == info
+            assert registry.return_value.async_get_or_create.call_args.kwargs["model"] == "AEOLUS"
+            assert "panel_info" not in c.data
+            c.hass.async_add_executor_job.assert_awaited_once()
+    finally:
+        await c.async_stop()
