@@ -108,7 +108,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
         assert not c.data["available"]
         assert c._action_lock.locked()
         wire.append("settle")
-    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, sleep=settle))
+    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, CancelledError=asyncio.CancelledError, sleep=settle))
     await c.async_start()
     try:
         for battery, ac in ((13.5, False), (None, None), (13.8, True)):
@@ -136,9 +136,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
 async def test_power_handoff_waits_for_action_and_blocks_history(native, monkeypatch):
     c = native
     c.http_power_enabled = True
-    c.poll_interval = 1.0
     await c.async_start()
-    c.poll_interval = 0.01
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -174,6 +172,7 @@ async def test_cancelled_http_handoff_waits_for_executor_cleanup(native):
     c = native
     c.http_power_enabled = True
     await c.async_start()
+    c.poll_interval = 0.01  # Exercise executor cancellation, not the settling timer.
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -336,7 +335,7 @@ async def test_http_settling_delay_uses_configured_interval(native, monkeypatch,
     await c.async_start()
     c.hass.async_add_executor_job = AsyncMock(return_value={"battery_volt": 13.5, "ac_power": True})
     settle = AsyncMock()
-    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, sleep=settle))
+    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, CancelledError=asyncio.CancelledError, sleep=settle))
     try:
         assert await c._maybe_read_power()
         assert [call.args for call in settle.await_args_list] == [(interval,), (interval,)]
@@ -368,7 +367,7 @@ async def test_hybrid_updates_panel_metadata_without_extra_reads(native, monkeyp
     info = {"model": "AEOLUS", "sw_version": "10.3", "hw_version": "Ixion 1.3.9"}
     c.hass.async_add_executor_job = AsyncMock(return_value={
         "battery_volt": 13.5, "ac_power": True, "panel_info": info})
-    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, sleep=AsyncMock()))
+    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, CancelledError=asyncio.CancelledError, sleep=AsyncMock()))
     try:
         with patch("homeassistant.helpers.device_registry.async_get") as registry:
             assert await c._maybe_read_power()
