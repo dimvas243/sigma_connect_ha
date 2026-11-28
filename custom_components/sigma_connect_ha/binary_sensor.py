@@ -86,8 +86,7 @@ class TcpConnectionBinarySensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self):
         data = (self.coordinator.data or {}).get("tcp_diagnostics", {})
-        return {"last_error": data.get("error"), "retry_delay_seconds": data.get("retry_in"),
-                "successful_samples": data.get("samples")}
+        return {"last_error": data.get("error"), "retry_delay_seconds": data.get("retry_in")}
 
     @property
     def device_info(self):
