@@ -122,8 +122,7 @@ class TestOptionsFlow:
         assert "data_schema" in result
 
     @pytest.mark.asyncio
-    @patch("custom_components.sigma_connect_ha.config_flow.async_create_notification")
-    async def test_options_saves_options(self, mock_notification, options_flow):
+    async def test_options_saves_options(self, options_flow):
         """Test options flow saves options."""
         user_input = {
             CONF_PIN: "9999",
@@ -146,9 +145,8 @@ class TestOptionsFlow:
         assert result["data"]["enable_analytics"] is False
 
     @pytest.mark.asyncio
-    @patch("custom_components.sigma_connect_ha.config_flow.async_create_notification")
-    async def test_options_creates_notification(self, mock_notification, options_flow):
-        """Test options flow creates restart notification."""
+    async def test_options_save_without_restart(self, options_flow):
+        """Options save without requiring a restart."""
         user_input = {
             CONF_PIN: "",
             "update_interval": 10.0,
@@ -163,16 +161,11 @@ class TestOptionsFlow:
             "enable_analytics": True,
         }
 
-        await options_flow.async_step_init(user_input=user_input)
-
-        mock_notification.assert_called_once()
-        call_args = mock_notification.call_args
-        # Check notification mentions restart
-        assert "restart" in call_args[0][1].lower()
+        result = await options_flow.async_step_init(user_input=user_input)
+        assert result["type"] == FlowResultType.CREATE_ENTRY
 
     @pytest.mark.asyncio
-    @patch("custom_components.sigma_connect_ha.config_flow.async_create_notification")
-    async def test_options_sanitizes_pin(self, mock_notification, options_flow):
+    async def test_options_sanitizes_pin(self, options_flow):
         """Test options flow strips whitespace from PIN."""
         user_input = {
             CONF_PIN: "  5678  ",
