@@ -23,6 +23,7 @@ def bootstrap(mock_hass, mock_config_entry):
         http.return_value.native_tcp = False
         http.return_value.client._config = {}
         http.return_value.async_config_entry_first_refresh = AsyncMock()
+        http.return_value.async_stop = AsyncMock()
         yield mock_hass, mock_config_entry, c, http.return_value, registry.return_value
 
 
@@ -33,6 +34,8 @@ async def test_setup_and_unload_tcp(bootstrap):
     assert await async_setup_entry(hass, entry)
     c.async_start.assert_awaited_once()
     c.async_begin_polling.assert_called_once()
+    entry.add_update_listener.assert_called_once()
+    entry.async_on_unload.assert_called_once()
     assert registry.async_get_or_create.call_count == 3
     assert registry.async_get_or_create.call_args_list[0].kwargs["sw_version"] == "10.3"
     assert hass.data[DOMAIN][entry.entry_id]["coordinator"] is c
@@ -57,6 +60,7 @@ async def test_setup_http_default(bootstrap):
     registry.async_get_or_create.assert_called_once()
     hass.config_entries.async_forward_entry_setups.assert_awaited_once_with(entry, ["sensor", "alarm_control_panel"])
     assert await async_unload_entry(hass, entry)
+    http.async_stop.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -76,3 +80,15 @@ async def test_domain_setup_registers_history(mock_hass):
     mock_hass.services.has_service.return_value = False
     assert await async_setup(mock_hass, {})
     mock_hass.services.async_register.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_options_listener_reloads_entry(bootstrap):
+    hass, entry, c, _, _ = bootstrap
+    entry.options["native_tcp"] = True
+    hass.config_entries.async_reload = AsyncMock(return_value=True)
+    assert await async_setup_entry(hass, entry)
+    listener = entry.add_update_listener.call_args.args[0]
+    await listener(hass, entry)
+    hass.config_entries.async_reload.assert_awaited_once_with(entry.entry_id)
+    await async_unload_entry(hass, entry)
