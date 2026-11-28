@@ -139,6 +139,7 @@ class SigmaClient:
         self._analytics_sent = False
         self._config: Dict[str, object] = {}
         self.coordinator = coordinator
+        self.panel_info = {}
 
     def _create_session(self) -> requests.Session:
         s = requests.Session()
@@ -195,6 +196,7 @@ class SigmaClient:
     @retry_html_request
     def _submit_login(self) -> None:
         soup = self._get_soup("login.html")
+        self._read_panel_info(soup)
         token = soup.find("input", {"name": "gen_input"})["value"]
         encrypted, gen_val = self._encrypt(self.password, token)
         data = {
@@ -204,6 +206,17 @@ class SigmaClient:
             "Submit": "Apply",
         }
         self.session.post(f"{self.base_url}/login.html", data=data, timeout=5).raise_for_status()
+
+    def _read_panel_info(self, soup):
+        """Read panel model and versions from the unauthenticated login page."""
+        for paragraph in soup.find_all("p"):
+            match = re.fullmatch(r"(.+?)\s+v(\d+(?:\.\d+)+)", paragraph.get_text(" ", strip=True))
+            if match:
+                self.panel_info.update(model=match[1].strip(), sw_version=match[2])
+                break
+        match = re.search(r"Ixion\s+Ver:\s*(\d+(?:\.\d+)+)", soup.get_text(" ", strip=True), re.I)
+        if match:
+            self.panel_info["hw_version"] = f"Ixion {match[1]}"
 
     @retry_html_request
     def _submit_pin(self) -> None:
