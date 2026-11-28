@@ -163,6 +163,10 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             if not self._stopping:
                 self._power = readings
                 self._publish()
+            # Give IXION time to release its web session before TCP reconnect.
+            # Keep the action lock held and all partition data unavailable.
+            if not self._stopping:
+                await asyncio.sleep(self.poll_interval)
             return True
 
     def _publish(self):
