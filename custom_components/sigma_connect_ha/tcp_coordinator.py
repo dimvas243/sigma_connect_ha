@@ -62,6 +62,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             self.client = SigmaTcpClient(sanitize_host(entry.data[CONF_HOST]), pin, second_pin=second)
         except ValueError as exc:
             raise ConfigEntryAuthFailed("Native TCP requires a numeric keypad PIN") from exc
+        self.panel_info = {}
         self.diagnostics = TcpDiagnostics()
         self.partition_ids = ()
         self._names = {}
@@ -163,7 +164,16 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             finally:
                 self._next_power_at = loop.time() + POWER_INTERVAL
             if not self._stopping:
-                self._power = readings
+                self._power = {key: readings.get(key) for key in ("battery_volt", "ac_power")}
+                info = readings.get("panel_info")
+                if isinstance(info, dict) and info != self.panel_info:
+                    from homeassistant.helpers import device_registry as dr
+                    from .tcp_entity import panel_device_info
+                    self.panel_info = info
+                    dr.async_get(self.hass).async_get_or_create(
+                        config_entry_id=self.entry.entry_id,
+                        **panel_device_info(self, self.entry),
+                    )
                 self._publish()
             # Give IXION time to release its web session before TCP reconnect.
             # Keep the action lock held and all partition data unavailable.
