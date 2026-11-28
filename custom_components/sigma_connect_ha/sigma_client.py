@@ -383,6 +383,9 @@ class SigmaClient:
         await asyncio.wait_for(
             self.coordinator.lock.acquire(), timeout=self.ACTION_LOCK_TIMEOUT
         )
+        if getattr(self.coordinator, "_stopping", False) is True:
+            self.coordinator.lock.release()
+            raise RuntimeError("Sigma integration is unloading")
 
     def perform_action(self, action: str) -> bool:
         action_map = {"arm": "arm.html", "disarm": "disarm.html", "stay": "stay.html"}
