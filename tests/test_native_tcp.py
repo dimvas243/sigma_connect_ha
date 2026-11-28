@@ -728,3 +728,36 @@ class AdditionalAsyncValidationTests(unittest.IsolatedAsyncioTestCase):
                     await anext(second)
         self.assertFalse(poller._running)
 
+
+
+class FailureLoggingTests(unittest.IsolatedAsyncioTestCase):
+    def test_sanitized_exception_details(self):
+        self.assertEqual(tcp.failure_detail(tcp.TcpBusyError("Panel busy")), "TcpBusyError: Panel busy")
+        self.assertEqual(tcp.failure_detail(TimeoutError("secret")), "TimeoutError: deadline exceeded")
+        self.assertEqual(tcp.failure_detail(ConnectionRefusedError(111, "secret")),
+                         "ConnectionRefusedError: errno=111")
+        self.assertEqual(tcp.failure_detail(tcp.TcpProtocolError("code=1234")), "TcpProtocolError")
+        self.assertEqual(tcp.failure_detail(ValueError("secret")), "ValueError")
+
+    async def test_failure_and_recovery_logs_only(self):
+        from unittest.mock import AsyncMock
+        client = AsyncMock()
+        p1 = tcp.parse_status(P1.splitlines())
+        p2 = tcp.parse_status(STATUS.splitlines())
+        client.connect.return_value = p1
+        client.status.side_effect = [p1, TimeoutError("secret"), p1, p2, p1]
+        poller = TcpPoller(client, (1, 2), interval=1, backoff_initial=0.01,
+                           backoff_max=0.04, busy_min=0.02)
+        with self.assertLogs("sigma_tcp_test_package.tcp_poller", level="INFO") as logs:
+            async with aclosing(poller.updates()) as updates:
+                self.assertIsNotNone((await anext(updates)).status)
+                self.assertEqual((await anext(updates)).error, "connection")
+                self.assertIsNotNone((await anext(updates)).status)
+                self.assertIsNotNone((await anext(updates)).status)
+                self.assertIsNotNone((await anext(updates)).status)
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("phase=status partition=2", logs.output[0])
+        self.assertIn("TimeoutError: deadline exceeded", logs.output[0])
+        self.assertIn("retry=", logs.output[0])
+        self.assertIn("recovered: failures=1", logs.output[1])
+        self.assertNotIn("secret", " ".join(logs.output))
