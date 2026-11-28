@@ -82,14 +82,24 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             initial = await self.client.connect()
             if initial.partitions not in ((1,), (1, 2)):
                 raise ConfigEntryNotReady("Native TCP currently supports partitions 1 and 2")
-            self.partition_ids = tuple(str(p) for p in initial.partitions)
-            self.diagnostics.partitions = initial.partitions
-            for p in initial.partitions:
+            # PARMASK can advertise an unused secondary partition. Only a
+            # successful status response with an empty configured MASK proves
+            # it is empty; unnamed, closed or bypassed zones still count.
+            partitions = initial.partitions
+            if 2 in partitions:
+                secondary = await self.client.status(2)
+                if secondary.partition != 2:
+                    raise TcpProtocolError("Panel returned wrong partition")
+                if not secondary.zones:
+                    partitions = (1,)
+            self.partition_ids = tuple(str(p) for p in partitions)
+            self.diagnostics.partitions = partitions
+            for p in partitions:
                 self._names[p] = await self.client.zone_names(p)
             self._updates = TcpPoller(
-                self.client, initial.partitions, interval=self.poll_interval
+                self.client, partitions, interval=self.poll_interval
             ).updates(connected_status=initial, after_sweep=self._maybe_read_power if self.http_power_enabled else None)
-            for p in initial.partitions:
+            for p in partitions:
                 update = await anext(self._updates)
                 if update.error == "authentication":
                     raise ConfigEntryAuthFailed("Alarm rejected authentication")
