@@ -4,13 +4,22 @@ from .tcp_settings import partition_name
 
 
 def panel_device_info(coordinator, entry):
-    return {
+    result = {
         "identifiers": {(DOMAIN, entry.entry_id)},
         "name": "Sigma Alarm",
         "manufacturer": "Sigma",
-        "model": "Ixion",
-        "sw_version": coordinator.client.version,
     }
+    client = coordinator.client
+    info = getattr(client, "panel_info", None)
+    if isinstance(info, dict):
+        result.update(info)
+    info = getattr(coordinator, "panel_info", None)
+    if isinstance(info, dict):
+        result.update(info)
+    version = getattr(client, "version", None)
+    if isinstance(version, str) and version:
+        result["sw_version"] = version
+    return result
 
 
 def partition_device_info(entry, partition):
