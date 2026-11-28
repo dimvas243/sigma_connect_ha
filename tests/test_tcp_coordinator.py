@@ -265,3 +265,53 @@ async def test_http_power_option_precedence(native):
     assert mod.SigmaTcpCoordinator(c.hass, c.entry).http_power_enabled is True
     c.entry.options["tcp_http_power"] = False
     assert mod.SigmaTcpCoordinator(c.hass, c.entry).http_power_enabled is False
+
+@pytest.mark.asyncio
+async def test_empty_secondary_partition_is_not_polled(native):
+    c = native
+    empty = parse_status([
+        "PARMASK=03", "PART=00,00,00,00",
+        "MASK=00", "ZONES=00", "BYPASS=00", "Partition: 2",
+    ])
+    c.client.status.side_effect = lambda p: empty if p == 2 else sample(1)
+    await c.async_start()
+    try:
+        assert c.partition_ids == ("1",)
+        assert c.diagnostics.partitions == (1,)
+        assert c.data["tcp_diagnostics"]["connected"]
+        assert "partition_2" not in c.data
+        c.client.zone_names.assert_awaited_once_with(1)
+        update = await asyncio.wait_for(anext(c._updates), 3)
+        assert update.status.partition == 1
+        assert [call.args for call in c.client.status.await_args_list] == [(2,), (1,), (1,)]
+        with pytest.raises(HomeAssistantError):
+            await c.async_control(2, "armed_away")
+    finally:
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_secondary_discovery_failure_is_not_treated_as_empty(native):
+    native.client.status.side_effect = TcpProtocolError("invalid response")
+    with pytest.raises(ConfigEntryNotReady):
+        await native.async_start()
+    native.client.close.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unnamed_closed_bypassed_secondary_zone_is_retained(native):
+    c = native
+    second = parse_status([
+        "PARMASK=03", "PART=00,00,00,00",
+        "MASK=01", "ZONES=00", "BYPASS=01", "Partition: 2",
+    ])
+    c.client.status.side_effect = lambda p: second if p == 2 else sample(1)
+    c.client.zone_names.return_value = {}
+    await c.async_start()
+    try:
+        assert c.partition_ids == ("1", "2")
+        assert c.data["partition_2"]["zones"] == [
+            {"zone": "01", "description": "", "status": "Closed", "bypass": True}
+        ]
+    finally:
+        await c.async_stop()
