@@ -11,7 +11,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import DOMAIN, CONF_PIN, CONF_PARTITION_2_PIN
 from .coordinator import sanitize_host
-from .tcp_client import SigmaTcpClient, TcpAuthenticationError, TcpProtocolError
+from .tcp_client import SigmaTcpClient, TcpAuthenticationError, TcpProtocolError, failure_detail
 from .tcp_poller import TcpPoller
 from .tcp_settings import polling_interval, entry_option
 from .tcp_diagnostics import TcpDiagnostics
@@ -78,6 +78,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
 
     async def async_start(self):
         """Discover names and take a complete first snapshot before entity setup."""
+        phase = "connect"
+        partition = None
         try:
             initial = await self.client.connect()
             if initial.partitions not in ((1,), (1, 2)):
@@ -87,6 +89,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             # it is empty; unnamed, closed or bypassed zones still count.
             partitions = (1, 2) if self.scoped_pins else initial.partitions
             if 2 in partitions:
+                phase, partition = "discover", 2
                 secondary = await self.client.status(2)
                 if secondary.partition != 2:
                     raise TcpProtocolError("Panel returned wrong partition")
@@ -95,11 +98,13 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             self.partition_ids = tuple(str(p) for p in partitions)
             self.diagnostics.partitions = partitions
             for p in partitions:
+                phase, partition = "zone_names", p
                 self._names[p] = await self.client.zone_names(p)
             self._updates = TcpPoller(
                 self.client, partitions, interval=self.poll_interval, scoped_pins=self.scoped_pins
             ).updates(connected_status=initial, after_sweep=self._maybe_read_power if self.http_power_enabled else None)
             for p in partitions:
+                phase, partition = "initial_poll", p
                 update = await anext(self._updates)
                 if update.error == "authentication":
                     raise ConfigEntryAuthFailed("Alarm rejected authentication")
@@ -109,9 +114,11 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 self._parts[p] = adapt_status(update.status, self._names[p])
             self._publish()
         except TcpAuthenticationError as exc:
+            _LOGGER.error("Sigma TCP setup failed: phase=%s partition=%s reason=%s; authentication stopped", phase, partition, failure_detail(exc))
             await self.async_stop()
             raise ConfigEntryAuthFailed("Alarm rejected authentication") from exc
         except (TcpProtocolError, OSError, TimeoutError, ValueError) as exc:
+            _LOGGER.warning("Sigma TCP setup failed: phase=%s partition=%s reason=%s", phase, partition, failure_detail(exc))
             await self.async_stop()
             raise ConfigEntryNotReady("Native TCP setup failed") from exc
         except BaseException:
@@ -139,6 +146,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             await asyncio.sleep(self.poll_interval)
             if self._stopping:
                 raise asyncio.CancelledError
+            started = loop.time()
             try:
                 future = asyncio.ensure_future(self.hass.async_add_executor_job(
                     read_http_power, f"http://{sanitize_host(self.entry.data[CONF_HOST])}:5053",
@@ -154,8 +162,10 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 raise
             except Exception as exc:
                 readings = {"battery_volt": None, "ac_power": None}
-                if not self._power_failed:
-                    _LOGGER.warning("Sigma HTTP power read failed (%s); reconnecting TCP", type(exc).__name__)
+                _LOGGER.warning(
+                    "Sigma HTTP power read failed: reason=%s elapsed=%.0fms retry=%ss; reconnecting TCP",
+                    failure_detail(exc), (loop.time() - started) * 1000, POWER_INTERVAL,
+                )
                 self._power_failed = True
             else:
                 if self._power_failed:
@@ -219,9 +229,9 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             _LOGGER.error("Native TCP authentication rejected; correct the PIN in options and reload")
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             self._unavailable("poller_stopped")
-            _LOGGER.exception("Native TCP polling stopped")
+            _LOGGER.error("Native TCP polling stopped: reason=%s", failure_detail(exc))
 
     async def async_control(self, partition, state):
         async with self._action_lock:
@@ -230,6 +240,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             try:
                 result = await self.client.set_alarm_state(partition, state)
             except (TcpProtocolError, OSError, TimeoutError) as exc:
+                _LOGGER.warning("Sigma TCP alarm command failed: partition=%s reason=%s", partition, failure_detail(exc))
                 self._unavailable()
                 raise HomeAssistantError("Sigma command not verified; inspect panel state") from exc
             except asyncio.CancelledError:
@@ -244,6 +255,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             try:
                 result = await self.client.set_zone_bypass(partition, zone, bypassed)
             except (TcpProtocolError, OSError, TimeoutError, ValueError) as exc:
+                _LOGGER.warning("Sigma TCP bypass command failed: partition=%s zone=%s reason=%s", partition, zone, failure_detail(exc))
                 self._unavailable()
                 raise HomeAssistantError("Sigma bypass not verified; inspect panel state") from exc
             except asyncio.CancelledError:
@@ -259,6 +271,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             try:
                 return await self.client.history(partition, kind, start=start, day=day)
             except (TcpProtocolError, OSError, TimeoutError, ValueError) as exc:
+                _LOGGER.warning("Sigma TCP history failed: partition=%s reason=%s", partition, failure_detail(exc))
                 raise HomeAssistantError("Sigma history request failed") from exc
 
     async def async_stop(self):
