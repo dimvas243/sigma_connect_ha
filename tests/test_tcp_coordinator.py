@@ -102,6 +102,13 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
         return value
 
     monkeypatch.setattr(mod, "read_http_power", read)
+    async def settle(seconds):
+        assert seconds == c.poll_interval
+        assert wire[-1] == "http"
+        assert not c.data["available"]
+        assert c._action_lock.locked()
+        wire.append("settle")
+    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, sleep=settle))
     await c.async_start()
     try:
         for battery, ac in ((13.5, False), (None, None), (13.8, True)):
@@ -113,7 +120,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
                 assert update.status.partition == p
                 c.diagnostics.success(p, update.elapsed_ms)
                 c._accept(update.status)
-            assert wire == ["close", "http", "connect", "poll1", "poll2"]
+            assert wire == ["close", "http", "settle", "connect", "poll1", "poll2"]
             assert c.data["available"]
             assert c.data["tcp_diagnostics"]["connected"]
             assert c.data["battery_volt"] == battery
@@ -139,6 +146,7 @@ async def test_power_handoff_waits_for_action_and_blocks_history(native, monkeyp
         return {"battery_volt": 13.5, "ac_power": True}
 
     c.hass.async_add_executor_job = executor
+    c.poll_interval = 0.01  # Keep the settling wait short in this lock test.
     async with c._action_lock:
         handoff = asyncio.create_task(c._maybe_read_power())
         await asyncio.sleep(0)
@@ -313,5 +321,24 @@ async def test_unnamed_closed_bypassed_secondary_zone_is_retained(native):
         assert c.data["partition_2"]["zones"] == [
             {"zone": "01", "description": "", "status": "Closed", "bypass": True}
         ]
+    finally:
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interval", [1.0, 2.0, 5.5])
+async def test_http_settling_delay_uses_configured_interval(native, monkeypatch, interval):
+    c = native
+    c.poll_interval = interval
+    c.http_power_enabled = True
+    await c.async_start()
+    c.hass.async_add_executor_job = AsyncMock(return_value={"battery_volt": 13.5, "ac_power": True})
+    settle = AsyncMock()
+    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, sleep=settle))
+    try:
+        assert await c._maybe_read_power()
+        settle.assert_awaited_once_with(interval)
+        assert c.client.connect.await_count == 1
+        assert not c.data["available"]
     finally:
         await c.async_stop()
