@@ -233,7 +233,7 @@ async def test_bypass_failure_marks_unavailable(native):
 
 @pytest.mark.parametrize("options,expected", [
     ({"tcp_interval": 0}, ConfigEntryNotReady),
-    ({"partition_2_pin": "2222"}, ConfigEntryNotReady),
+    ({"partition_2_pin": "invalid"}, ConfigEntryAuthFailed),
     ({"pin": "invalid"}, ConfigEntryAuthFailed),
 ])
 def test_invalid_configuration(mock_hass, mock_config_entry, monkeypatch, options, expected):
@@ -342,5 +342,19 @@ async def test_http_settling_delay_uses_configured_interval(native, monkeypatch,
         assert [call.args for call in settle.await_args_list] == [(interval,), (interval,)]
         assert c.client.connect.await_count == 1
         assert not c.data["available"]
+    finally:
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_explicit_second_pin_discovers_partition_outside_primary_mask(native):
+    c = native
+    c.scoped_pins = True
+    c.client.connect.return_value = sample(1, partitions="01")
+    c.client.status.side_effect = lambda p: sample(p, partitions="01" if p == 1 else "02")
+    await c.async_start()
+    try:
+        assert c.partition_ids == ("1", "2")
+        assert c.data["tcp_diagnostics"]["connected"]
     finally:
         await c.async_stop()
