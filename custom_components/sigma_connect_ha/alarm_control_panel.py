@@ -56,13 +56,8 @@ class SigmaAlarmPanel(CoordinatorEntity, AlarmControlPanelEntity):
     @property
     def device_info(self):
         """Attach this entity to the Sigma Alarm device."""
-        return {
-            "identifiers": {(DOMAIN, self.entry.entry_id)},
-            "name": "Sigma Alarm",
-            "manufacturer": "Sigma",
-            "model": "Ixion",
-            "sw_version": "1.0.0",
-        }
+        from .tcp_entity import panel_device_info
+        return panel_device_info(self.coordinator, self.entry)
 
     # ---------------------------------------------------------------------
     # Helpers
