@@ -75,6 +75,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         self._updates = None
         self._stopping = False
         self._action_lock = asyncio.Lock()
+        # A planned handoff retains published values, not permission to send commands.
+        self._handoff_pending = set()
 
     async def async_start(self):
         """Discover names and take a complete first snapshot before entity setup."""
@@ -135,13 +137,14 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         """Release TCP before a web read; the poller reconnects after HTTP cleanup."""
         loop = asyncio.get_running_loop()
         if (self._stopping or not self.http_power_enabled
-                or loop.time() < self._next_power_at or not self.diagnostics.connected):
+                or self._handoff_pending or loop.time() < self._next_power_at or not self.diagnostics.connected):
             return False
         async with self._action_lock:
-            if self._stopping or not self.diagnostics.connected:
+            if self._stopping or self._handoff_pending or not self.diagnostics.connected:
                 return False
-            # Do not expose stale states or count intentional pauses as failures.
-            self._unavailable("http_power")
+            # Preserve the last complete snapshot during a deliberate pause.
+            # Block all panel actions until every partition has a fresh TCP sample.
+            self._handoff_pending = set(self.diagnostics.partitions)
             await self.client.close()
             await asyncio.sleep(self.poll_interval)
             if self._stopping:
@@ -186,7 +189,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                     )
                 self._publish()
             # Give IXION time to release its web session before TCP reconnect.
-            # Keep the action lock held and all partition data unavailable.
+            # Keep the action lock held; retained states are not fresh readings.
             if not self._stopping:
                 await asyncio.sleep(self.poll_interval)
             if self._stopping:
@@ -203,6 +206,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
 
     def _unavailable(self, error="control", retry_in=None, *, count=False):
         self.diagnostics.failure(error, retry_in, count=count)
+        if self._handoff_pending:
+            self._handoff_pending = set(self.diagnostics.partitions)
         self._parts = {
             p: {**data, "available": False, "zones_available": False}
             for p, data in self._parts.items()
@@ -211,6 +216,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
 
     def _accept(self, status):
         self._parts[status.partition] = adapt_status(status, self._names[status.partition])
+        self._handoff_pending.discard(status.partition)
         # Shared zones have global bypass state but other samples may be stale.
         # Refresh other partitions through the next regular poll, not assumptions.
         self._publish()
@@ -235,6 +241,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
 
     async def async_control(self, partition, state):
         async with self._action_lock:
+            if self._handoff_pending:
+                raise HomeAssistantError("Sigma HTTP refresh in progress; wait for fresh TCP readings")
             if self._stopping or not self._parts.get(partition, {}).get("available"):
                 raise HomeAssistantError("Sigma partition unavailable")
             try:
@@ -250,6 +258,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
 
     async def async_bypass(self, partition, zone, bypassed):
         async with self._action_lock:
+            if self._handoff_pending:
+                raise HomeAssistantError("Sigma HTTP refresh in progress; wait for fresh TCP readings")
             if self._stopping or not self._parts.get(partition, {}).get("available"):
                 raise HomeAssistantError("Sigma partition unavailable")
             try:
@@ -266,6 +276,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
     async def async_history(self, partition, kind, *, start=1, day=None):
         """Return one history page without updating entities or recording history."""
         async with self._action_lock:
+            if self._handoff_pending:
+                raise HomeAssistantError("Sigma HTTP refresh in progress; wait for fresh TCP readings")
             if self._stopping or not self._parts.get(partition, {}).get("available"):
                 raise HomeAssistantError("Sigma partition unavailable")
             try:
