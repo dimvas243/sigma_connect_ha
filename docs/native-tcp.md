@@ -55,3 +55,10 @@ Battery and AC sensors are unavailable by default in native TCP mode. An experim
 Test setup, entity availability, both partitions, disarm/arm status, bypass switches, network interruption and reload/unload on a test installation before production deployment. HA-level tests and registry migration validation remain outstanding.
 
 Per-poll latency and last-success timestamp sensors are disabled by default to reduce Recorder traffic. Existing installations must disable these previously enabled entities manually if history is not wanted. Connectivity attributes no longer include the per-poll successful sample counter. Failure and recovery counters remain enabled. Previously registered empty partition entities/devices are not automatically deleted; remove them from Home Assistant after confirming the partition is unused.
+
+
+## Legacy entities and failure logs
+
+Native TCP disables legacy alarm-status, zone-status and zone-bypass sensors by default. Their unique IDs remain unchanged for backward compatibility. New installs use native alarm control panels, opening binary sensors and bypass switches. Existing registry entries retain their enabled/disabled settings; disable redundant entities manually if desired. HTTP defaults are unchanged.
+
+The TCP poller logs failures with phase (connect, status, reconnect or reconnect_after_http), partition when known, sanitized exception reason, elapsed time, consecutive failures and retry delay. A complete recovery logs one informational summary per incident. Authentication rejection logs an error and does not retry. Setup, command, history and HTTP power failures also report sanitized reasons. Routine successful polls and planned HTTP handoffs do not generate logs. No credentials or raw panel responses are included.
