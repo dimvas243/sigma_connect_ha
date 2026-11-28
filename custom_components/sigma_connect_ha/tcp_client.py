@@ -34,6 +34,41 @@ class TcpAuthenticationError(TcpProtocolError):
     """Panel rejected authentication."""
 
 
+# Only fixed, locally generated messages may be logged. Never include wire data,
+# credentials, raw exception text, URLs or traceback chains in failure reports.
+_SAFE_FAILURE_MESSAGES = frozenset({
+    "Invalid hexadecimal field", "Duplicate partition", "Invalid partition",
+    "Duplicate status field", "Unexpected status line", "Incomplete status",
+    "Mismatched zone mask lengths", "Selected partition not advertised",
+    "Missing advertised partition state", "Incomplete zone list",
+    "Invalid zone record", "Invalid or duplicate zone number",
+    "Invalid history framing", "Invalid history record", "Invalid history record fields",
+    "Not connected", "Invalid or incomplete panel line", "Panel rejected access",
+    "Panel busy", "Panel returned an error", "Too many empty separator lines",
+    "Unexpected response start", "Response exceeds line limit",
+    "Authentication previously rejected; recreate client", "Unexpected handshake",
+    "Unexpected version response", "Configured PIN cannot access partition",
+    "Panel returned wrong partition", "Unexpected history start",
+    "History response exceeds line limit", "Command response missing partition",
+    "Requested state not verified", "Command outcome unknown; refresh before retry",
+    "open zones", "is armed", "is disarmed", "Zone is not configured in this partition",
+})
+
+
+def failure_detail(exc: BaseException) -> str:
+    """Return a diagnostic description without exposing exception payloads."""
+    name = type(exc).__name__
+    if isinstance(exc, TimeoutError):
+        return f"{name}: deadline exceeded"
+    if isinstance(exc, OSError):
+        return f"{name}: errno={exc.errno}" if isinstance(exc.errno, int) else name
+    if isinstance(exc, (TcpProtocolError, ValueError)) and len(exc.args) == 1:
+        message = exc.args[0]
+        if isinstance(message, str) and message in _SAFE_FAILURE_MESSAGES:
+            return f"{name}: {message}"
+    return name
+
+
 def _bytes(value: str) -> bytes:
     parts = value.split(",")
     if not all(re.fullmatch(r"[0-9a-fA-F]{2}", p.strip()) for p in parts):
