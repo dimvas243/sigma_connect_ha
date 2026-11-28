@@ -93,8 +93,9 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
 
     def read(*args):
         assert wire[-2:] == ["close", "settle"]
-        assert not c.data["available"]
-        assert not c.data["tcp_diagnostics"]["connected"]
+        assert c.data["available"] and c.data["partition_2"]["available"]
+        assert c.data["tcp_diagnostics"]["connected"]
+        assert c._handoff_pending == {1, 2}
         wire.append("http")
         value = next(reads)
         if isinstance(value, Exception):
@@ -105,7 +106,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
     async def settle(seconds):
         assert seconds == c.poll_interval
         assert wire[-1] in ("close", "http")
-        assert not c.data["available"]
+        assert c.data["available"] and c.data["partition_2"]["available"]
         assert c._action_lock.locked()
         wire.append("settle")
     monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, CancelledError=asyncio.CancelledError, sleep=settle))
@@ -123,6 +124,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
             assert wire == ["close", "settle", "http", "settle", "connect", "poll1", "poll2"]
             assert c.data["available"]
             assert c.data["tcp_diagnostics"]["connected"]
+            assert not c._handoff_pending
             assert c.data["battery_volt"] == battery
             assert c.data["ac_power"] is ac
             assert c.data["tcp_diagnostics"]["failures"] == 0
@@ -340,7 +342,8 @@ async def test_http_settling_delay_uses_configured_interval(native, monkeypatch,
         assert await c._maybe_read_power()
         assert [call.args for call in settle.await_args_list] == [(interval,), (interval,)]
         assert c.client.connect.await_count == 1
-        assert not c.data["available"]
+        assert c.data["available"]
+        assert c._handoff_pending == {1, 2}
     finally:
         await c.async_stop()
 
@@ -375,5 +378,60 @@ async def test_hybrid_updates_panel_metadata_without_extra_reads(native, monkeyp
             assert registry.return_value.async_get_or_create.call_args.kwargs["model"] == "AEOLUS"
             assert "panel_info" not in c.data
             c.hass.async_add_executor_job.assert_awaited_once()
+    finally:
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_handoff_preserves_states_and_blocks_actions_until_complete_sweep(native, monkeypatch):
+    c = native
+    c.http_power_enabled = True
+    await c.async_start()
+    c.hass.async_add_executor_job = AsyncMock(return_value={"battery_volt": 13.5, "ac_power": True})
+    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, CancelledError=asyncio.CancelledError, sleep=AsyncMock()))
+    async def blocked():
+        for action in (lambda: c.async_control(1, "armed_away"),
+                       lambda: c.async_bypass(2, 2, True),
+                       lambda: c.async_history(1, "events")):
+            with pytest.raises(HomeAssistantError, match="HTTP refresh in progress"):
+                await action()
+    try:
+        previous = c.data["zones"]
+        assert await c._maybe_read_power()
+        assert c.data["zones"] == previous
+        assert c.data["available"] and c.data["partition_2"]["available"]
+        assert c.data["tcp_diagnostics"]["connected"]
+        await blocked()
+        c.diagnostics.success(1, 10)
+        c._accept(sample(1))
+        await blocked()
+        c.diagnostics.success(2, 10)
+        c._accept(sample(2))
+        assert not c._handoff_pending
+        c.client.set_alarm_state.return_value = sample(1)
+        await c.async_control(1, "disarmed")
+        c.client.set_alarm_state.assert_awaited_once()
+        c.client.set_zone_bypass.assert_not_awaited()
+        c.client.history.assert_not_awaited()
+    finally:
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_real_failure_after_handoff_marks_entities_unavailable(native, monkeypatch):
+    c = native
+    c.http_power_enabled = True
+    await c.async_start()
+    c.hass.async_add_executor_job = AsyncMock(return_value={"battery_volt": 13.5, "ac_power": True})
+    monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, CancelledError=asyncio.CancelledError, sleep=AsyncMock()))
+    try:
+        c.client.connect.side_effect = OSError("offline")
+        update = await anext(c._updates)
+        assert update.error == "connection"
+        c._unavailable(update.error, update.retry_in, count=True)
+        assert not c.data["available"] and not c.data["partition_2"]["available"]
+        assert not c.data["tcp_diagnostics"]["connected"]
+        assert c.data["tcp_diagnostics"]["failures"] == 1
+        assert c._handoff_pending == {1, 2}
     finally:
         await c.async_stop()
