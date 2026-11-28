@@ -302,6 +302,8 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             fixture = P1 if selected == 1 else STATUS
             raw = ",".join(f"{v:02X}" for v in self.arm_modes)
             bypass = ",".join(f"{v:02X}" for v in self.bypass_mask.to_bytes(10, "big"))
+            if self.mode in ("scoped", "scoped_denied"):
+                fixture = fixture.replace("PARMASK=03", f"PARMASK={1 << (selected - 1):02X}")
             return fixture.replace("PART=00,00,00,00", f"PART={raw}").replace(
                 "BYPASS=00,00,00,00,00,00,00,00,00,00", f"BYPASS={bypass}"
             )
@@ -317,7 +319,15 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             await reply("ID:\r\n")
             await reader.readline()
             await reply("Version 10.3 OK\r\n")
-            self.commands.append((await reader.readline()).decode().strip())
+            login = (await reader.readline()).decode().strip()
+            self.commands.append(login)
+            scoped = self.mode in ("scoped", "scoped_denied")
+            allowed = 2 if login == "code=5678" else 1
+            if scoped:
+                selected = allowed
+                if self.mode == "scoped_denied" and allowed == 2:
+                    await reply("ERROR:Acces Denied\r\n")
+                    return
             if self.mode == "busy":
                 await reply("ERROR:Busy\r\n")
                 return
@@ -331,6 +341,9 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
                 if self.mode == "timeout":
                     continue
                 if self.mode == "disconnect":
+                    return
+                if scoped and cmd.split("=")[0] in ("partition", "zones", "arm", "home", "disarm") and int(cmd.split("=")[1]) != allowed:
+                    await reply("ERROR:Acces Denied\r\n")
                     return
                 if cmd.startswith("partition="):
                     selected = 2 if self.mode == "wrong_partition" else int(cmd.split("=")[1])
@@ -366,6 +379,45 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
             self.handlers.discard(task)
+
+    async def test_independent_pin_sessions(self):
+        self.mode = "scoped"
+        self.client = tcp.SigmaTcpClient("127.0.0.1", "1234", self.server.sockets[0].getsockname()[1],
+                                        timeout=0.5, second_pin="5678")
+        self.client._pin_switch_delay = 0.01
+        initial = await self.client.connect()
+        self.assertEqual(initial.partitions, (1,))
+        self.assertEqual((await self.client.status(1)).partition, 1)
+        self.assertEqual((await self.client.status(2)).partition, 2)
+        self.assertEqual(await self.client.zone_names(2), {4: "Ζώνη  4"})
+        self.assertEqual((await self.client.set_alarm_state(1, "armed_away")).partition, 1)
+        self.assertEqual((await self.client.set_zone_bypass(2, 17, True)).partition, 2)
+        self.assertEqual((await self.client.history(1, "events")).records, ())
+        self.assertEqual([cmd for cmd in self.commands if cmd.startswith("code=")],
+                         ["code=1234", "code=5678", "code=1234", "code=5678", "code=1234"])
+
+    async def test_independent_pin_rejection_never_retries(self):
+        self.mode = "scoped_denied"
+        self.client = tcp.SigmaTcpClient("127.0.0.1", "1234", self.server.sockets[0].getsockname()[1],
+                                        timeout=0.5, second_pin="5678")
+        self.client._pin_switch_delay = 0.01
+        await self.client.connect()
+        with self.assertRaises(tcp.TcpAuthenticationError):
+            await self.client.status(2)
+        with self.assertRaises(tcp.TcpAuthenticationError):
+            await self.client.status(1)
+        self.assertEqual(self.commands.count("code=5678"), 1)
+        self.assertEqual(self.connections, 2)
+
+    async def test_scoped_poller_accepts_per_pin_masks(self):
+        self.mode = "scoped"
+        self.client = tcp.SigmaTcpClient("127.0.0.1", "1234", self.server.sockets[0].getsockname()[1],
+                                        timeout=0.5, second_pin="5678")
+        self.client._pin_switch_delay = 0.01
+        async with aclosing(TcpPoller(self.client, (1, 2), scoped_pins=True).updates()) as updates:
+            self.assertEqual((await anext(updates)).status.partition, 1)
+            self.assertEqual((await anext(updates)).status.partition, 2)
+            self.assertEqual(self.connections, 2)
 
     async def test_persistent_session(self):
         await self.client.connect()
