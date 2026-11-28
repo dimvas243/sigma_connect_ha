@@ -136,6 +136,9 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             # Do not expose stale states or count intentional pauses as failures.
             self._unavailable("http_power")
             await self.client.close()
+            await asyncio.sleep(self.poll_interval)
+            if self._stopping:
+                return True
             try:
                 future = asyncio.ensure_future(self.hass.async_add_executor_job(
                     read_http_power, f"http://{sanitize_host(self.entry.data[CONF_HOST])}:5053",
