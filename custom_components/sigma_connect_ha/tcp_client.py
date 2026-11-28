@@ -223,7 +223,8 @@ class SigmaTcpClient:
     """
 
     def __init__(self, host: str, pin: str, port: int = 5052, timeout: float = 10,
-                 *, status_timeout: float | None = None, command_timeout: float = 15):
+                 *, status_timeout: float | None = None, command_timeout: float = 15,
+                 second_pin: str | None = None):
         if not pin or not pin.isascii() or not pin.isdigit():
             raise ValueError("PIN must contain ASCII digits")
         status_timeout = min(timeout, 5) if status_timeout is None else status_timeout
@@ -233,7 +234,11 @@ class SigmaTcpClient:
         self.command_timeout = command_timeout
         self._auth_rejected = False
         self.host, self.port, self.timeout = host, port, timeout
+        if second_pin and (not second_pin.isascii() or not second_pin.isdigit()):
+            raise ValueError("Second PIN must contain ASCII digits")
         self._pin = pin
+        self._partition_pins = {1: pin, 2: second_pin} if second_pin and second_pin != pin else {}
+        self._pin_switch_delay = 1.0
         self._reader = None
         self._writer = None
         self._gate = TransactionGate()
@@ -321,9 +326,30 @@ class SigmaTcpClient:
         await self._send("code=" + self._pin)
         return await self._status()
 
-    async def _transaction(self, operation, timeout=None, *, priority=False):
+    async def _ensure_partition_pin(self, partition):
+        """Called only inside the transaction gate: never overlap PIN sessions."""
+        if not self._partition_pins or partition is None:
+            return
+        pin = self._partition_pins.get(partition)
+        if pin is None:
+            raise ValueError("No PIN configured for partition")
+        if self._auth_rejected:
+            raise TcpAuthenticationError("Authentication previously rejected; recreate client")
+        if self._pin != pin:
+            await self._close()
+            await asyncio.sleep(self._pin_switch_delay)
+            self._pin = pin
+        if self._writer is None:
+            initial = await self._connect()
+            if partition not in initial.partitions:
+                self._auth_rejected = True
+                raise TcpAuthenticationError("Configured PIN cannot access partition")
+
+    async def _transaction(self, operation, timeout=None, *, priority=False, partition=None):
         async with self._gate.hold(priority=priority):
             try:
+                if self._partition_pins and partition is not None:
+                    await asyncio.wait_for(self._ensure_partition_pin(partition), self.timeout + self._pin_switch_delay)
                 return await asyncio.wait_for(operation(), self.timeout if timeout is None else timeout)
             except BaseException:
                 await self._close()
@@ -348,7 +374,7 @@ class SigmaTcpClient:
                 raise TcpProtocolError("Panel returned wrong partition")
             return result
 
-        return await self._transaction(request, self.status_timeout)
+        return await self._transaction(request, self.status_timeout, partition=partition)
 
     async def zone_names(self, partition: int) -> dict[int, str]:
         self._validate_partition(partition)
@@ -357,7 +383,7 @@ class SigmaTcpClient:
             await self._send(f"zones={partition}")
             return parse_zone_names(await self._frame("#ZonesStart#", "#ZonesEnd#"))
 
-        return await self._transaction(request)
+        return await self._transaction(request, partition=partition)
 
     async def history(self, partition: int, kind: str, *, start: int = 1,
                       day: date | None = None) -> HistoryPage:
@@ -433,7 +459,7 @@ class SigmaTcpClient:
             return after
 
         try:
-            return await self._transaction(request, self.command_timeout, priority=True)
+            return await self._transaction(request, self.command_timeout, priority=True, partition=partition)
         except (TcpAuthenticationError, TcpCommandRejected, TcpBusyError):
             raise
         except (TcpProtocolError, OSError, TimeoutError) as exc:
