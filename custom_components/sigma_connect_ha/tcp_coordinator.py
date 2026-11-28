@@ -138,7 +138,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             await self.client.close()
             await asyncio.sleep(self.poll_interval)
             if self._stopping:
-                return True
+                raise asyncio.CancelledError
             try:
                 future = asyncio.ensure_future(self.hass.async_add_executor_job(
                     read_http_power, f"http://{sanitize_host(self.entry.data[CONF_HOST])}:5053",
@@ -179,6 +179,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             # Keep the action lock held and all partition data unavailable.
             if not self._stopping:
                 await asyncio.sleep(self.poll_interval)
+            if self._stopping:
+                raise asyncio.CancelledError
             return True
 
     def _publish(self):
