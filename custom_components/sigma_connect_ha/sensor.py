@@ -75,13 +75,8 @@ class SigmaSensor(CoordinatorEntity, SensorEntity):
     @property
     def device_info(self):
         """Attach to the Sigma Alarm device."""
-        return {
-            "identifiers": {(DOMAIN, self.entry.entry_id)},
-            "name": "Sigma Alarm",
-            "manufacturer": "Sigma",
-            "model": "Ixion",
-            "sw_version": "1.0.0",
-        }
+        from .tcp_entity import panel_device_info
+        return panel_device_info(self.coordinator, self.entry)
 
 
 async def _async_setup_partition_sensors(hass, entry, async_add_entities):
