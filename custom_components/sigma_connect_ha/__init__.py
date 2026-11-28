@@ -36,14 +36,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.async_config_entry_first_refresh()
 
     # ---- mandatory: register one device so HA shows a card ----
+    from .tcp_entity import panel_device_info
     registry = dr.async_get(hass)
     registry.async_get_or_create(
         config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, entry.entry_id)},
-        manufacturer="Sigma",
-        name="Sigma Alarm",
-        model="Ixion",
-        sw_version=coordinator.client.version if native_tcp else "1.0.0",
+        **panel_device_info(coordinator, entry),
     )
 
     if native_tcp:
