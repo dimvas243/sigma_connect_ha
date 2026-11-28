@@ -92,7 +92,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
     reads = iter([{"battery_volt": 13.5, "ac_power": False}, OSError("offline"), {"battery_volt": 13.8, "ac_power": True}])
 
     def read(*args):
-        assert wire[-1] == "close"
+        assert wire[-2:] == ["close", "settle"]
         assert not c.data["available"]
         assert not c.data["tcp_diagnostics"]["connected"]
         wire.append("http")
@@ -104,7 +104,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
     monkeypatch.setattr(mod, "read_http_power", read)
     async def settle(seconds):
         assert seconds == c.poll_interval
-        assert wire[-1] == "http"
+        assert wire[-1] in ("close", "http")
         assert not c.data["available"]
         assert c._action_lock.locked()
         wire.append("settle")
@@ -120,7 +120,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
                 assert update.status.partition == p
                 c.diagnostics.success(p, update.elapsed_ms)
                 c._accept(update.status)
-            assert wire == ["close", "http", "settle", "connect", "poll1", "poll2"]
+            assert wire == ["close", "settle", "http", "settle", "connect", "poll1", "poll2"]
             assert c.data["available"]
             assert c.data["tcp_diagnostics"]["connected"]
             assert c.data["battery_volt"] == battery
@@ -136,7 +136,9 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
 async def test_power_handoff_waits_for_action_and_blocks_history(native, monkeypatch):
     c = native
     c.http_power_enabled = True
+    c.poll_interval = 1.0
     await c.async_start()
+    c.poll_interval = 0.01
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -337,7 +339,7 @@ async def test_http_settling_delay_uses_configured_interval(native, monkeypatch,
     monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, sleep=settle))
     try:
         assert await c._maybe_read_power()
-        settle.assert_awaited_once_with(interval)
+        assert [call.args for call in settle.await_args_list] == [(interval,), (interval,)]
         assert c.client.connect.await_count == 1
         assert not c.data["available"]
     finally:
