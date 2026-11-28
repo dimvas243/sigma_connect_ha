@@ -80,3 +80,25 @@ class AdditionalPowerTests(unittest.TestCase):
             logout.assert_called_once()
             close.assert_called_once()
 
+
+
+class PanelMetadataTests(unittest.TestCase):
+    def test_login_page_metadata(self):
+        from bs4 import BeautifulSoup
+        client = HttpPowerClient("http://example.invalid", "user", "pass", "1234", None, False)
+        try:
+            client._read_panel_info(BeautifulSoup(
+                "<p>AEOLUS v12.0</p><p>Ixion Ver: 1.3.9</p>", "html.parser"))
+            self.assertEqual(client.panel_info, {
+                "model": "AEOLUS", "sw_version": "12.0", "hw_version": "Ixion 1.3.9"})
+        finally:
+            client.session.close()
+
+    def test_unknown_metadata_not_invented(self):
+        from bs4 import BeautifulSoup
+        client = HttpPowerClient("http://example.invalid", "user", "pass", "1234", None, False)
+        try:
+            client._read_panel_info(BeautifulSoup("<p>Login</p>", "html.parser"))
+            self.assertEqual(client.panel_info, {})
+        finally:
+            client.session.close()
