@@ -52,6 +52,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self._last_data = None
         self._consecutive_failures = 0
+        self._stopping = False
 
         pin = (
             entry.options.get(CONF_PIN)
@@ -123,8 +124,16 @@ class SigmaCoordinator(DataUpdateCoordinator):
         # Polling must not run while an arm/disarm action is in progress.
         async with self._poll_lock:
             async with self.lock:
+                if self._stopping:
+                    raise UpdateFailed("Sigma integration is unloading")
                 try:
-                    data = await self.hass.async_add_executor_job(self._retry_with_backoff)
+                    future = asyncio.ensure_future(self.hass.async_add_executor_job(self._retry_with_backoff))
+                    try:
+                        data = await asyncio.shield(future)
+                    except asyncio.CancelledError:
+                        # Let the worker finish before releasing the transport lock.
+                        await asyncio.gather(future, return_exceptions=True)
+                        raise
                     self._last_data = data
                     self._consecutive_failures = 0
                     return data
@@ -150,6 +159,19 @@ class SigmaCoordinator(DataUpdateCoordinator):
                     raise UpdateFailed(
                         f"Sigma fetch failed ({self._consecutive_failures}/{self.max_consecutive_failures}): {err}"
                     )
+
+    async def async_stop(self):
+        """Wait for in-flight HTTP operations and close the session on unload."""
+        self._stopping = True
+        async with self._poll_lock:
+            async with self.lock:
+                def close_session():
+                    try:
+                        if self.client._session_authenticated:
+                            self.client.logout()
+                    finally:
+                        self.client.session.close()
+                await self.hass.async_add_executor_job(close_session)
 
     def _retry_with_backoff(self):
         for i in range(1, self.max_total_attempts + 1):
