@@ -66,11 +66,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if native_tcp:
             coordinator.async_begin_polling()
     except BaseException:
-        if native_tcp:
-            await coordinator.async_stop()
+        await coordinator.async_stop()
         hass.data[DOMAIN].pop(entry.entry_id, None)
         raise
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -79,7 +83,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     platforms = PLATFORMS + ["switch", "binary_sensor"] if native_tcp else PLATFORMS
     unload_ok = await hass.config_entries.async_unload_platforms(entry, platforms)
     if unload_ok:
-        if native_tcp:
-            await coordinator.async_stop()
+        await coordinator.async_stop()
         hass.data[DOMAIN].pop(entry.entry_id)
     return unload_ok
