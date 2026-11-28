@@ -5,7 +5,6 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.const import CONF_HOST, CONF_USERNAME, CONF_PASSWORD
 from homeassistant.helpers import config_validation as cv
-from homeassistant.components.persistent_notification import async_create as async_create_notification
 
 from .const import (
     DOMAIN,
@@ -101,11 +100,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             except ValueError:
                 errors[CONF_TCP_INTERVAL] = "invalid_tcp_interval"
         if user_input is not None and not errors:
-            async_create_notification(
-                self.hass,
-                "Please restart Home Assistant for the Sigma Alarm changes to take effect.",
-                title="Sigma Alarm Integration",
-            )
             pin = (user_input.get(CONF_PIN) or "").strip()
             user_input[CONF_PIN] = pin
             user_input[CONF_PARTITION_2_PIN] = user_input.get(CONF_PARTITION_2_PIN, "").strip()
