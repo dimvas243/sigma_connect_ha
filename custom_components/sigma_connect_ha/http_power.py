@@ -57,6 +57,8 @@ class HttpPowerClient(SigmaClient):
             result = parse_power(BeautifulSoup(response.text, "html.parser").get_text("\n", strip=True))
             if all(value is None for value in result.values()):
                 raise ValueError("Power readings missing from web response")
+            if self.panel_info:
+                result["panel_info"] = dict(self.panel_info)
             return result
         finally:
             if self._session_authenticated:
