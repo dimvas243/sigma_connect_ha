@@ -418,6 +418,9 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await anext(updates)).status.partition, 1)
             self.assertEqual((await anext(updates)).status.partition, 2)
             self.assertEqual(self.connections, 2)
+            self.assertEqual((await anext(updates)).status.partition, 2)
+            self.assertEqual((await anext(updates)).status.partition, 1)
+            self.assertEqual(self.connections, 3)
 
     async def test_persistent_session(self):
         await self.client.connect()
