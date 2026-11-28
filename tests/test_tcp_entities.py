@@ -120,3 +120,21 @@ async def test_legacy_power_and_diagnostic_sensors(native_entities):
     c.data["partition_2"]["zones_available"] = False
     zone = by_name["Sigma Partition 2 Zone 04 -  Status"]
     assert not zone.available and zone.native_value is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_duplicates_disabled_by_default_only_in_tcp(native_entities):
+    _, _, c = native_entities
+    native = await entities(sensor, native_entities)
+    duplicates = [s for s in native if isinstance(s, sensor.PartitionSensor)
+                  and (s._requires_zones or s.name.endswith("Alarm Status"))]
+    assert len(duplicates) == 6
+    assert all(not s.entity_registry_enabled_default for s in duplicates)
+    assert all(s.entity_registry_enabled_default for s in native
+               if isinstance(s, sensor.PartitionSensor) and s not in duplicates)
+    ids = {s.unique_id for s in duplicates}
+    c.native_tcp = False
+    legacy = await entities(sensor, native_entities)
+    restored = [s for s in legacy if s.unique_id in ids]
+    assert len(restored) == len(ids)
+    assert all(s.entity_registry_enabled_default for s in restored)
