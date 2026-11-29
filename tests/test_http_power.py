@@ -73,10 +73,12 @@ class AdditionalPowerTests(unittest.TestCase):
              patch.object(client, "_extract_zones_url", return_value="zones.html"), \
              patch.object(client.session, "get") as get, \
              patch.object(client.session, "close") as close, \
-             patch.object(client, "logout") as logout:
+             patch.object(client, "logout") as logout, \
+             patch("sigma_power_test_package.http_power.time.sleep"):
             get.return_value.text = "<p>login</p>"
             with self.assertRaisesRegex(ValueError, "Power readings missing"):
                 client.read_power()
+            self.assertEqual(get.call_count, 3)
             logout.assert_called_once()
             close.assert_called_once()
 
@@ -102,3 +104,22 @@ class PanelMetadataTests(unittest.TestCase):
             self.assertEqual(client.panel_info, {})
         finally:
             client.session.close()
+
+
+class PowerRetryTests(unittest.TestCase):
+    def test_incomplete_page_then_success_without_reauthentication(self):
+        client = HttpPowerClient("http://example.invalid", "user", "pass", "1234", None, False)
+        incomplete = Mock(text="<p>Loading</p>")
+        complete = Mock(text="<p>Μπαταρία: 13.8 Volt</p><p>Παροχή 230V: ΝΑΙ</p>")
+        with patch.object(SigmaClient._submit_login, "__wrapped__", Mock()) as login, \
+             patch.object(SigmaClient._submit_pin, "__wrapped__", Mock()) as pin, \
+             patch.object(SigmaClient.select_partition, "__wrapped__", Mock()) as select, \
+             patch.object(client, "_extract_zones_url", return_value="zones.html"), \
+             patch.object(client.session, "get", side_effect=[incomplete, complete]), \
+             patch.object(client, "logout"), \
+             patch("sigma_power_test_package.http_power.time.sleep") as sleep:
+            self.assertEqual(client.read_power()["battery_volt"], 13.8)
+            login.assert_called_once()
+            pin.assert_called_once()
+            self.assertEqual(select.call_count, 2)
+            sleep.assert_called_once_with(1.0)
