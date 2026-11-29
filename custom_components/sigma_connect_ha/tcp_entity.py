@@ -22,14 +22,15 @@ def panel_device_info(coordinator, entry):
     return result
 
 
-def partition_device_info(entry, partition):
+def partition_device_info(entry, partition, parent_id=None):
     partition = str(partition)
     return {
         "identifiers": {(DOMAIN, f"{entry.entry_id}_partition_{partition}")},
         "name": partition_name(entry, partition),
         "manufacturer": "Sigma",
         "model": "Alarm partition",
-        "via_device": (DOMAIN, entry.entry_id),
+        **({"via_device_id": parent_id} if isinstance(parent_id, str) and parent_id
+           else {"via_device": (DOMAIN, entry.entry_id)}),
     }
 
 
