@@ -167,7 +167,7 @@ class PartitionSensor(SigmaSensor):
             from .tcp_entity import panel_device_info, partition_device_info
             if self._attr_name in ("Sigma Battery Voltage", "Sigma AC Power"):
                 return panel_device_info(self.coordinator, self.entry)
-            return partition_device_info(self.entry, self.partition)
+            return partition_device_info(self.entry, self.partition, getattr(self.coordinator, "parent_device_id", None))
         return super().device_info
 
     @property
