@@ -15,7 +15,7 @@ from .tcp_client import SigmaTcpClient, TcpAuthenticationError, TcpProtocolError
 from .tcp_poller import TcpPoller
 from .tcp_settings import polling_interval, entry_option
 from .tcp_diagnostics import TcpDiagnostics
-from .http_power import POWER_INTERVAL, read_http_power
+from .http_power import POWER_INTERVAL, POWER_STALE_LIMIT, HTTP_SETTLE, PowerReadError, read_http_power
 
 _LOGGER = logging.getLogger(__name__)
 STATE_LABELS = {
@@ -72,6 +72,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         self.http_power_enabled = entry_option(entry, "tcp_http_power", False) is True
         self._power = {"battery_volt": None, "ac_power": None}
         self._power_failed = False
+        self._power_at = {}
         self._updates = None
         self._stopping = False
         self._action_lock = asyncio.Lock()
@@ -146,7 +147,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             # Block all panel actions until every partition has a fresh TCP sample.
             self._handoff_pending = set(self.diagnostics.partitions)
             await self.client.close()
-            await asyncio.sleep(self.poll_interval)
+            await asyncio.sleep(HTTP_SETTLE)
             if self._stopping:
                 raise asyncio.CancelledError
             started = loop.time()
@@ -167,7 +168,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 readings = {"battery_volt": None, "ac_power": None}
                 _LOGGER.warning(
                     "Sigma HTTP power read failed: reason=%s elapsed=%.0fms retry=%ss; reconnecting TCP",
-                    failure_detail(exc), (loop.time() - started) * 1000, POWER_INTERVAL,
+                    str(exc) if isinstance(exc, PowerReadError) else failure_detail(exc),
+                    (loop.time() - started) * 1000, POWER_INTERVAL,
                 )
                 self._power_failed = True
             else:
@@ -177,7 +179,13 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             finally:
                 self._next_power_at = loop.time() + POWER_INTERVAL
             if not self._stopping:
-                self._power = {key: readings.get(key) for key in ("battery_volt", "ac_power")}
+                now = loop.time()
+                for key in self._power:
+                    if readings.get(key) is not None:
+                        self._power[key] = readings[key]
+                        self._power_at[key] = now
+                    elif now - self._power_at.get(key, float("-inf")) >= POWER_STALE_LIMIT:
+                        self._power[key] = None
                 info = readings.get("panel_info")
                 if isinstance(info, dict) and info != self.panel_info:
                     from homeassistant.helpers import device_registry as dr
@@ -191,12 +199,16 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             # Give IXION time to release its web session before TCP reconnect.
             # Keep the action lock held; retained states are not fresh readings.
             if not self._stopping:
-                await asyncio.sleep(self.poll_interval)
+                await asyncio.sleep(HTTP_SETTLE)
             if self._stopping:
                 raise asyncio.CancelledError
             return True
 
     def _publish(self):
+        now = asyncio.get_running_loop().time()
+        for key in self._power:
+            if self._power[key] is not None and now - self._power_at.get(key, float("-inf")) >= POWER_STALE_LIMIT:
+                self._power[key] = None
         data = dict(self._parts.get(1, {}))
         if 2 in self._parts:
             data["partition_2"] = dict(self._parts[2])
