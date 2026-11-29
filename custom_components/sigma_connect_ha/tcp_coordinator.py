@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing
+from dataclasses import asdict
 import logging
 
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
@@ -18,6 +19,8 @@ from .tcp_diagnostics import TcpDiagnostics
 from .http_power import POWER_INTERVAL, POWER_STALE_LIMIT, HTTP_SETTLE, PowerReadError, read_http_power
 
 _LOGGER = logging.getLogger(__name__)
+HISTORY_INTERVAL = 60
+HISTORY_RETRY = 600
 STATE_LABELS = {
     "disarmed": "Disarmed", "armed_away": "Armed",
     "armed_home": "Armed Perimeter", "triggered": "Triggered",
@@ -78,6 +81,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         self._action_lock = asyncio.Lock()
         # A planned handoff retains published values, not permission to send commands.
         self._handoff_pending = set()
+        self._history = {}
+        self._history_due = {}
 
     async def async_start(self):
         """Discover names and take a complete first snapshot before entity setup."""
@@ -105,7 +110,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 self._names[p] = await self.client.zone_names(p)
             self._updates = TcpPoller(
                 self.client, partitions, interval=self.poll_interval, scoped_pins=self.scoped_pins
-            ).updates(connected_status=initial, after_sweep=self._maybe_read_power if self.http_power_enabled else None)
+            ).updates(connected_status=initial, after_sweep=self._after_sweep)
             for p in partitions:
                 phase, partition = "initial_poll", p
                 update = await anext(self._updates)
@@ -133,6 +138,46 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             self._task = self.hass.async_create_background_task(
                 self._consume(), "Sigma native TCP polling"
             )
+
+    async def _after_sweep(self):
+        # Prefer the scheduled power read; at most one history page per sweep.
+        if await self._maybe_read_power():
+            return True
+        return await self._maybe_read_history()
+
+    async def _maybe_read_history(self):
+        loop = asyncio.get_running_loop()
+        if self._stopping or self._handoff_pending or not self.diagnostics.connected:
+            return False
+        async with self._action_lock:
+            if self._stopping or self._handoff_pending or not self.diagnostics.connected:
+                return False
+            now = loop.time()
+            keys = [(p, kind) for p in self.diagnostics.partitions for kind in ("events", "actions")]
+            if not keys:
+                return False
+            key = min(keys, key=lambda k: self._history_due.get(k, 0))
+            if self._history_due.get(key, 0) > now:
+                return False
+            partition, kind = key
+            try:
+                page = await self.client.history(partition, kind)
+                records = [asdict(record) for record in page.records]
+            except TcpAuthenticationError:
+                raise
+            except (TcpProtocolError, OSError, TimeoutError) as exc:
+                self._history_due[key] = loop.time() + HISTORY_RETRY
+                _LOGGER.warning("Sigma TCP history refresh failed: partition=%s kind=%s reason=%s retry=%ss",
+                                partition, kind, failure_detail(exc), HISTORY_RETRY)
+                # The client discards failed sockets. Gate commands until the
+                # next fresh sweep, but do not hide valid cached alarm states.
+                self._handoff_pending = set(self.diagnostics.partitions)
+                await self.client.close()
+                return True
+            self._history_due[key] = loop.time() + HISTORY_INTERVAL
+            self._history[key] = {"records": records, "has_more": page.has_more}
+            self._publish()
+            return False
 
     async def _maybe_read_power(self):
         """Release TCP before a web read; the poller reconnects after HTTP cleanup."""
@@ -214,6 +259,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
             data["partition_2"] = dict(self._parts[2])
         data.update(self._power)
         data["tcp_diagnostics"] = self.diagnostics.snapshot()
+        data["history"] = {f"{p}_{kind}": value for (p, kind), value in self._history.items()}
         self.async_set_updated_data(data)
 
     def _unavailable(self, error="control", retry_in=None, *, count=False):
@@ -227,7 +273,11 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
         self._publish()
 
     def _accept(self, status):
+        previous = self._parts.get(status.partition, {}).get("status")
         self._parts[status.partition] = adapt_status(status, self._names[status.partition])
+        if previous is not None and previous != self._parts[status.partition]["status"]:
+            for kind in ("events", "actions"):
+                self._history_due[(status.partition, kind)] = 0
         self._handoff_pending.discard(status.partition)
         # Shared zones have global bypass state but other samples may be stale.
         # Refresh other partitions through the next regular poll, not assumptions.
@@ -267,6 +317,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 self._unavailable()
                 raise
             self._accept(result)
+            self._history_due[(partition, "actions")] = 0
 
     async def async_bypass(self, partition, zone, bypassed):
         async with self._action_lock:
@@ -284,6 +335,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
                 self._unavailable()
                 raise
             self._accept(result)
+            self._history_due[(partition, "actions")] = 0
 
     async def async_history(self, partition, kind, *, start=1, day=None):
         """Return one history page without updating entities or recording history."""
