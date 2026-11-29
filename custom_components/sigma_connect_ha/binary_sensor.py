@@ -63,7 +63,7 @@ class SigmaZoneBinarySensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def device_info(self):
-        return partition_device_info(self.entry, self.partition)
+        return partition_device_info(self.entry, self.partition, getattr(self.coordinator, "parent_device_id", None))
 
 
 class TcpConnectionBinarySensor(CoordinatorEntity, BinarySensorEntity):
