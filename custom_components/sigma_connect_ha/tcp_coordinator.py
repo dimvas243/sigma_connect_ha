@@ -142,8 +142,8 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
     async def _after_sweep(self):
         # Prefer the scheduled power read; at most one history page per sweep.
         if await self._maybe_read_power():
-            return True
-        return await self._maybe_read_history()
+            return "http"
+        return "history" if await self._maybe_read_history() else False
 
     async def _maybe_read_history(self):
         loop = asyncio.get_running_loop()
@@ -304,7 +304,7 @@ class SigmaTcpCoordinator(DataUpdateCoordinator):
     async def async_control(self, partition, state):
         async with self._action_lock:
             if self._handoff_pending:
-                raise HomeAssistantError("Sigma HTTP refresh in progress; wait for fresh TCP readings")
+                raise HomeAssistantError("Sigma HTTP refresh in progress or history reconnect; wait for fresh TCP readings")
             if self._stopping or not self._parts.get(partition, {}).get("available"):
                 raise HomeAssistantError("Sigma partition unavailable")
             try:
