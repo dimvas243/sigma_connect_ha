@@ -46,7 +46,7 @@ class SigmaBypassSwitch(CoordinatorEntity, SwitchEntity):
 
     @property
     def device_info(self):
-        return partition_device_info(self.entry, self.partition)
+        return partition_device_info(self.entry, self.partition, getattr(self.coordinator, "parent_device_id", None))
 
     async def async_turn_on(self, **kwargs):
         await self.coordinator.async_bypass(int(self.partition), int(self.zone), True)
