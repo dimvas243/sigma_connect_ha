@@ -69,7 +69,7 @@ class TcpPoller:
         self._running = False
 
     async def updates(self, *, connected_status: PanelStatus | None = None,
-                      after_sweep: Callable[[], Awaitable[bool]] | None = None) -> AsyncIterator[PollUpdate]:
+                      after_sweep: Callable[[], Awaitable[bool | str]] | None = None) -> AsyncIterator[PollUpdate]:
         """Yield fresh samples immediately; close on exit or cancellation.
 
         An optional after_sweep hook returns True if it intentionally closed the
@@ -123,12 +123,13 @@ class TcpPoller:
                     # already authenticated, reducing logins to one per sweep.
                     if self.scoped_pins:
                         order = order[::-1]
-                    phase = "http_handoff"
+                    phase = "maintenance"
                     partition = None
                     attempt_started = loop.time()
-                    if after_sweep is not None and await after_sweep():
+                    restart = await after_sweep() if after_sweep is not None else False
+                    if restart:
                         connected = False
-                        connect_phase = "reconnect_after_http"
+                        connect_phase = "reconnect_after_history" if restart == "history" else "reconnect_after_http"
                         continue
                     await asyncio.sleep(max(0, self.interval - (loop.time() - started)))
                 except TcpAuthenticationError as exc:
