@@ -138,3 +138,22 @@ async def test_legacy_duplicates_disabled_by_default_only_in_tcp(native_entities
     restored = [s for s in legacy if s.unique_id in ids]
     assert len(restored) == len(ids)
     assert all(s.entity_registry_enabled_default for s in restored)
+
+
+@pytest.mark.asyncio
+async def test_partition_history_sensors(native_entities):
+    _, _, c = native_entities
+    c.data["history"] = {
+        "2_actions": {"records": [{"description": "Bypass restored", "panel_time": "2026-11-29T12:00:00"}], "has_more": True},
+        "1_events": {"records": [], "has_more": False},
+    }
+    history = [s for s in await entities(sensor, native_entities) if isinstance(s, sensor.PartitionHistorySensor)]
+    assert len(history) == 4
+    assert len({s.unique_id for s in history}) == 4
+    by_key = {(s.partition, s.kind): s for s in history}
+    second = by_key["2", "actions"]
+    assert second.available and second.native_value == "Bypass restored"
+    assert second.extra_state_attributes["has_more"]
+    assert by_key["1", "events"].available
+    assert by_key["1", "events"].native_value is None
+    assert not by_key["1", "actions"].available
