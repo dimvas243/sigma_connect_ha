@@ -166,7 +166,7 @@ class NativeTcpAlarmPanel(PartitionAlarmPanel):
     @property
     def device_info(self):
         from .tcp_entity import partition_device_info
-        return partition_device_info(self.entry, self.partition)
+        return partition_device_info(self.entry, self.partition, getattr(self.coordinator, "parent_device_id", None))
 
     @property
     def alarm_state(self):
