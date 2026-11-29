@@ -92,3 +92,20 @@ async def test_options_listener_reloads_entry(bootstrap):
     await listener(hass, entry)
     hass.config_entries.async_reload.assert_awaited_once_with(entry.entry_id)
     await async_unload_entry(hass, entry)
+
+
+@pytest.mark.asyncio
+async def test_modern_parent_device_link(bootstrap, monkeypatch):
+    from homeassistant.helpers import device_registry as dr
+    hass, entry, c, _, registry = bootstrap
+    monkeypatch.setattr(dr.DeviceInfo, "__annotations__", {"via_device_id": str})
+    registry.async_get_or_create.return_value.id = "parent-registry-id"
+    entry.options["native_tcp"] = True
+    assert await async_setup_entry(hass, entry)
+    try:
+        assert c.parent_device_id == "parent-registry-id"
+        for call in registry.async_get_or_create.call_args_list[1:]:
+            assert call.kwargs["via_device_id"] == "parent-registry-id"
+            assert "via_device" not in call.kwargs
+    finally:
+        await async_unload_entry(hass, entry)
