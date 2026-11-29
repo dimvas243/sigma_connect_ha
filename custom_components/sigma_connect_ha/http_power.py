@@ -52,6 +52,16 @@ class HttpPowerClient(SigmaClient):
         response.raise_for_status()
         return BeautifulSoup(response.text, "html.parser")
 
+    def logout(self):
+        # The legacy helper silently swallows logout errors. Report only safe metadata.
+        try:
+            response = self.session.get(f"{self.base_url}/logout.html", timeout=5)
+            response.raise_for_status()
+        except Exception as exc:
+            _LOGGER.warning("Sigma HTTP power logout failed: reason=%s", type(exc).__name__)
+        finally:
+            self._session_authenticated = False
+
     def read_power(self):
         # Bypass the legacy retry decorators for credential submissions.
         # Each cycle makes at most one login and one keypad PIN submission.
@@ -61,6 +71,7 @@ class HttpPowerClient(SigmaClient):
             phase = "pin"
             SigmaClient._submit_pin.__wrapped__(self)
             self._session_authenticated = True
+            result = {"battery_volt": None, "ac_power": None}
             for attempt in range(POWER_READ_ATTEMPTS):
                 phase = "partition"
                 soup = SigmaClient.select_partition.__wrapped__(self, "1")
@@ -73,7 +84,8 @@ class HttpPowerClient(SigmaClient):
                 )
                 response.raise_for_status()
                 phase = "parse"
-                result = parse_power(BeautifulSoup(response.text, "html.parser").get_text("\n", strip=True))
+                parsed = parse_power(BeautifulSoup(response.text, "html.parser").get_text("\n", strip=True))
+                result.update({key: value for key, value in parsed.items() if value is not None})
                 if all(value is not None for value in result.values()):
                     break
                 if attempt + 1 < POWER_READ_ATTEMPTS:
