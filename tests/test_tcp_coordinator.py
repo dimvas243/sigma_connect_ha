@@ -468,3 +468,26 @@ async def test_history_refresh_is_partition_specific(native):
         assert c.client.history.await_count == 4
     finally:
         await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_history_failure_isolated_from_alarm_state(native):
+    c = native
+    await c.async_start()
+    try:
+        c.client.history.side_effect = TcpProtocolError("Invalid history framing")
+        assert await c._maybe_read_history()
+        assert c.data["available"] and c.data["partition_2"]["available"]
+        assert c._handoff_pending == {1, 2}
+        assert c._history_due[(1, "events")] > asyncio.get_running_loop().time() + 590
+        assert not c.data["history"]
+        with pytest.raises(HomeAssistantError):
+            await c.async_control(1, "disarmed")
+        c.diagnostics.success(1, 10)
+        c._accept(sample(1))
+        c.diagnostics.success(2, 10)
+        c._accept(sample(2))
+        assert not c._handoff_pending
+        assert c.data["tcp_diagnostics"]["failures"] == 0
+    finally:
+        await c.async_stop()
