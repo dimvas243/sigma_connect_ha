@@ -38,17 +38,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # ---- mandatory: register one device so HA shows a card ----
     from .tcp_entity import panel_device_info
     registry = dr.async_get(hass)
-    registry.async_get_or_create(
+    parent = registry.async_get_or_create(
         config_entry_id=entry.entry_id,
         **panel_device_info(coordinator, entry),
     )
 
     if native_tcp:
         from .tcp_entity import partition_device_info
+        coordinator.parent_device_id = (
+            parent.id if "via_device_id" in dr.DeviceInfo.__annotations__ else None
+        )
         for partition in coordinator.partition_ids:
             registry.async_get_or_create(
                 config_entry_id=entry.entry_id,
-                **partition_device_info(entry, partition),
+                **partition_device_info(entry, partition, coordinator.parent_device_id),
             )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
