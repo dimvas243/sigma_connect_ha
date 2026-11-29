@@ -121,6 +121,9 @@ class EntityMetadataTests(unittest.TestCase):
         self.assertNotEqual(first["identifiers"], second["identifiers"])
         self.assertEqual(first["via_device"], ("sigma_connect_ha", "example"))
         self.assertEqual(first["via_device"], second["via_device"])
+        modern = partition_device_info(entry, "1", "parent-id")
+        self.assertEqual(modern["via_device_id"], "parent-id")
+        self.assertNotIn("via_device", modern)
 
     def test_zone_identifier_is_stable_and_partition_specific(self):
         entry = types.SimpleNamespace(entry_id="example", options={}, data={})
