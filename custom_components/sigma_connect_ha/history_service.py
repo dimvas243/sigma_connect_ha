@@ -1,4 +1,4 @@
-"""On-demand history retrieval, never added to entity states or polling."""
+"""On-demand history retrieval, independent of cached partition history sensors."""
 from dataclasses import asdict
 from datetime import date
 
