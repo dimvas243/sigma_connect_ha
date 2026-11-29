@@ -5,7 +5,7 @@ import pytest
 
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from custom_components.sigma_connect_ha import tcp_coordinator as mod
-from custom_components.sigma_connect_ha.tcp_client import parse_status, TcpProtocolError, TcpAuthenticationError
+from custom_components.sigma_connect_ha.tcp_client import parse_status, TcpProtocolError, TcpAuthenticationError, HistoryPage, HistoryRecord
 from custom_components.sigma_connect_ha.tcp_poller import PollUpdate
 
 
@@ -26,6 +26,7 @@ def native(mock_hass, mock_config_entry, monkeypatch):
     c.client.connect.return_value = sample(2)
     c.client.zone_names.return_value = {1: "Door"}
     c.client.status.side_effect = lambda p: sample(p)
+    c.client.history.return_value = HistoryPage((), False)
     mock_hass.async_create_background_task = MagicMock(side_effect=lambda coro, name: asyncio.create_task(coro, name=name))
     return c
 
@@ -104,7 +105,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
 
     monkeypatch.setattr(mod, "read_http_power", read)
     async def settle(seconds):
-        assert seconds == c.poll_interval
+        assert seconds == 1.0
         assert wire[-1] in ("close", "http")
         assert c.data["available"] and c.data["partition_2"]["available"]
         assert c._action_lock.locked()
@@ -112,7 +113,7 @@ async def test_power_failure_and_recovery_with_serialized_handoff(native, monkey
     monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, CancelledError=asyncio.CancelledError, sleep=settle))
     await c.async_start()
     try:
-        for battery, ac in ((13.5, False), (None, None), (13.8, True)):
+        for battery, ac in ((13.5, False), (13.5, False), (13.8, True)):
             c._next_power_at = 0
             wire.clear()
             # Resume the suspended poller: handoff then full fresh sweep.
@@ -148,7 +149,7 @@ async def test_power_handoff_waits_for_action_and_blocks_history(native, monkeyp
         return {"battery_volt": 13.5, "ac_power": True}
 
     c.hass.async_add_executor_job = executor
-    c.poll_interval = 0.01  # Keep the settling wait short in this lock test.
+    monkeypatch.setattr(mod, "HTTP_SETTLE", 0.01)
     async with c._action_lock:
         handoff = asyncio.create_task(c._maybe_read_power())
         await asyncio.sleep(0)
@@ -170,11 +171,11 @@ async def test_power_handoff_waits_for_action_and_blocks_history(native, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_cancelled_http_handoff_waits_for_executor_cleanup(native):
+async def test_cancelled_http_handoff_waits_for_executor_cleanup(native, monkeypatch):
     c = native
     c.http_power_enabled = True
     await c.async_start()
-    c.poll_interval = 0.01  # Exercise executor cancellation, not the settling timer.
+    monkeypatch.setattr(mod, "HTTP_SETTLE", 0.01)
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -330,7 +331,7 @@ async def test_unnamed_closed_bypassed_secondary_zone_is_retained(native):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interval", [1.0, 2.0, 5.5])
-async def test_http_settling_delay_uses_configured_interval(native, monkeypatch, interval):
+async def test_http_settling_delay_is_independent_of_poll_interval(native, monkeypatch, interval):
     c = native
     c.poll_interval = interval
     c.http_power_enabled = True
@@ -340,7 +341,7 @@ async def test_http_settling_delay_uses_configured_interval(native, monkeypatch,
     monkeypatch.setattr(mod, "asyncio", MagicMock(wraps=asyncio, CancelledError=asyncio.CancelledError, sleep=settle))
     try:
         assert await c._maybe_read_power()
-        assert [call.args for call in settle.await_args_list] == [(interval,), (interval,)]
+        assert [call.args for call in settle.await_args_list] == [(1.0,), (1.0,)]
         assert c.client.connect.await_count == 1
         assert c.data["available"]
         assert c._handoff_pending == {1, 2}
@@ -433,5 +434,37 @@ async def test_real_failure_after_handoff_marks_entities_unavailable(native, mon
         assert not c.data["tcp_diagnostics"]["connected"]
         assert c.data["tcp_diagnostics"]["failures"] == 1
         assert c._handoff_pending == {1, 2}
+    finally:
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_power_readings_expire_independently(native):
+    c = native
+    await c.async_start()
+    try:
+        now = asyncio.get_running_loop().time()
+        c._power.update(battery_volt=13.5, ac_power=False)
+        c._power_at.update(battery_volt=now - mod.POWER_STALE_LIMIT - 1, ac_power=now)
+        c._publish()
+        assert c.data["battery_volt"] is None
+        assert c.data["ac_power"] is False
+    finally:
+        await c.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_history_refresh_is_partition_specific(native):
+    c = native
+    await c.async_start()
+    try:
+        c.client.history.side_effect = lambda p, k: HistoryPage(
+            (HistoryRecord(1, "2026-11-29T12:00:00", p, 42, f"{p}-{k}"),), False)
+        for _ in range(4):
+            assert not await c._maybe_read_history()
+        assert c.data["history"]["1_events"]["records"][0]["description"] == "1-events"
+        assert c.data["history"]["2_actions"]["records"][0]["description"] == "2-actions"
+        assert not await c._maybe_read_history()
+        assert c.client.history.await_count == 4
     finally:
         await c.async_stop()
