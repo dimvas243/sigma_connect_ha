@@ -141,6 +141,8 @@ async def _async_setup_partition_sensors(hass, entry, async_add_entities):
                         (z.get(key) for z in (d.get("partition_2") or {}).get("zones", [])
                          if z["zone"] == zid), None), partition="2", requires_zones=True))
     if getattr(coordinator, "native_tcp", False) is True:
+        sensors.extend(PartitionHistorySensor(coordinator, entry, p, kind)
+                       for p in coordinator.partition_ids for kind in ("events", "actions"))
         sensors.extend(TcpDiagnosticSensor(coordinator, entry, *args) for args in (
             ("latency_ms", "TCP response latency", SensorDeviceClass.DURATION, UnitOfTime.MILLISECONDS, SensorStateClass.MEASUREMENT),
             ("last_success", "TCP last successful poll", SensorDeviceClass.TIMESTAMP, None, None),
@@ -221,3 +223,43 @@ class TcpDiagnosticSensor(CoordinatorEntity, SensorEntity):
     def device_info(self):
         from .tcp_entity import panel_device_info
         return panel_device_info(self.coordinator, self.entry)
+
+
+class PartitionHistorySensor(CoordinatorEntity, SensorEntity):
+    """Latest panel history record, with the most recent page in attributes."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator, entry, partition, kind):
+        super().__init__(coordinator)
+        self.entry = entry
+        self.partition = partition
+        self.kind = kind
+        self._attr_name = "Last Event" if kind == "events" else "Last Action"
+        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_p{partition}_last_{kind[:-1]}"
+
+    @property
+    def _page(self):
+        return (self.coordinator.data or {}).get("history", {}).get(f"{self.partition}_{self.kind}")
+
+    @property
+    def available(self):
+        return super().available and self._page is not None
+
+    @property
+    def native_value(self):
+        records = (self._page or {}).get("records", [])
+        return records[0]["description"][:255] if records else None
+
+    @property
+    def extra_state_attributes(self):
+        page = self._page or {}
+        records = page.get("records", [])
+        return {"partition": int(self.partition), "records": records,
+                "has_more": page.get("has_more", False),
+                "panel_time": records[0]["panel_time"] if records else None}
+
+    @property
+    def device_info(self):
+        from .tcp_entity import partition_device_info
+        return partition_device_info(self.entry, self.partition, getattr(self.coordinator, "parent_device_id", None))
