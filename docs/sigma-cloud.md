@@ -1,6 +1,6 @@
 # Experimental Sigma Cloud probe
 
-This standalone read-only experiment is based on the S-Mobile Cloud 1.7.2 application bundle. It is not a Home Assistant transport yet. Use only your own authorized account. No live server validation has been performed.
+This standalone read-only experiment is based on the S-Mobile Cloud 1.7.2 application bundle. It is not a Home Assistant transport yet. Use only your own authorized account. The account owner has validated live authentication, snapshots, push events, and history retrieval.
 
 ## Run
 
@@ -31,4 +31,16 @@ python scripts/test_sigma_cloud.py --duration 3600 | tee cloud-diagnostics.log
 
 The SUMMARY line includes the reason for stopping, measured connected duration, application event count and counts by event type. A disconnect before the requested duration is reported as a failure. No automatic reconnect is attempted. Observe normal system activity; do not intentionally interrupt mains power or alarm protection merely to generate diagnostics.
 
-The initial basic probe has been exercised against two live panels by the account owner. The extended diagnostics still require a live validation run.
+The initial basic probe has been exercised against two live panels by the account owner. An extended one-hour run completed normally (3600.054 seconds, 297 change events). No power event was observed in the Socket.IO stream; the history API returned the tested power failure and restoration.
+
+## Cloud history diagnostics
+
+```sh
+python scripts/test_sigma_cloud_history.py --check-online
+python scripts/test_sigma_cloud_history.py --date 2026-12-15 --kind events --local-date-only
+python scripts/test_sigma_cloud_history.py --kind events --watch 60 --duration 3600
+```
+
+The first command reads event and action history across all discovered partitions. Connectivity checks are optional and report HTTP status, content type and body size without dumping the body. An accepted checkOnline request is not proof of panel availability. History requests continue after individual failures. The live test established that history type 1 contains power failure/restoration (31/32) and LAN failure/restoration (59/61). Icon 37 is not yet identified; do not infer its meaning. No live battery voltage field has been identified.
+
+The server returned earlier days despite an ISO date filter, so date semantics are unverified. Local date filtering is explicit and only filters the returned records. Watch mode uses one authentication and a minimum 60-second sweep interval, for a bounded diagnostic run. Baseline records are distinguished from new records. Deduplication uses panel/partition/type and date/time/icon multiplicity, since no stable record ID was observed. It may miss distinct same-minute records if the server truncates or replaces history; there is no persistence across runs. Last recorded mains event is historical evidence, not live power telemetry; missing or ambiguous records must not imply healthy power. No automatic reauthentication is implemented. No alarm controls or notification registration are performed.
