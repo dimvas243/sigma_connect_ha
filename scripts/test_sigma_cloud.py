@@ -20,7 +20,7 @@ async def request(session, method, path, *, token=None, body=None):
     headers = {"Authorization": "Bearer " + token} if token else {}
     async with session.request(method, BASE + path, headers=headers,
                                json=body, allow_redirects=False) as response:
-        if response.status != 200:
+        if not 200 <= response.status < 300:
             raise ProbeError(f"{path}: HTTP {response.status}")
         value = await response.json()
         if not isinstance(value, dict) or value.get("error"):
