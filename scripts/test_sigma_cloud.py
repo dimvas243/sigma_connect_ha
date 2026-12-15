@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from getpass import getpass
+from importlib.metadata import version, PackageNotFoundError
 import json
 from collections import Counter
 from datetime import datetime
@@ -78,7 +79,7 @@ def discover(value, path="$", found=None, depth=0):
         for key, child in value.items():
             label = safe_key(key)
             child_path = f"{path}.{label}"
-            if label == "<dynamic-key>" or SENSITIVE.search(label):
+            if label == "<dynamic-key>" or (label != "bypass" and SENSITIVE.search(label)):
                 found.setdefault(child_path, set()).add("redacted")
                 continue
             if CANDIDATE.search(label):
@@ -229,6 +230,17 @@ async def run(email, password, duration):
                     f"application_events={sum(counts.values())}; event_types={dict(counts)}")
 
 
+def check_dependencies():
+    for package, expected in (("python-socketio", "4.6.1"), ("python-engineio", "3.14.2")):
+        try:
+            actual = version(package)
+        except PackageNotFoundError:
+            actual = "not installed"
+        if actual != expected:
+            raise ProbeError(f"Incompatible {package}: {actual}; expected {expected}. "
+                             "Install scripts/requirements-cloud.txt in .venv-cloud")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duration", type=float, default=120)
@@ -236,6 +248,7 @@ def main():
     if not 0 < args.duration <= 3600:
         parser.error("duration must be between 0 and 3600 seconds")
     try:
+        check_dependencies()
         asyncio.run(run(input("Sigma Cloud email: ").strip(),
                         getpass("Sigma Cloud password: "), args.duration))
     except KeyboardInterrupt:
