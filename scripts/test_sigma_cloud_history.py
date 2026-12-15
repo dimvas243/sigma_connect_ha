@@ -3,13 +3,15 @@
 import argparse
 import asyncio
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from getpass import getpass
 import re
+import json
+from time import monotonic
 
 import aiohttp
 
-from test_sigma_cloud import request, ProbeError, Discovery, log, scalar
+from test_sigma_cloud import BASE, request, ProbeError, Discovery, log, scalar
 
 ICONS = {
     31: "Mains power failure", 32: "Mains power restored",
@@ -46,6 +48,57 @@ def history_records(value, day="-"):
                 yield from history_records(value[key], day)
 
 
+async def check_online(session, token, serial, discovery):
+    """Report transport acceptance, not inferred panel availability."""
+    async with session.post(BASE + "/system/checkOnline",
+                            headers={"Authorization": "Bearer " + token},
+                            json={"serial_number": serial}, allow_redirects=False) as response:
+        body = await response.read()
+        log(f"checkOnline: HTTP {response.status}; content_type={response.content_type}; bytes={len(body)}")
+        if not 200 <= response.status < 300:
+            raise ProbeError(f"checkOnline HTTP {response.status}")
+        if body.strip():
+            try:
+                value = json.loads(body)
+            except (ValueError, UnicodeError):
+                log("checkOnline returned non-JSON acknowledgement (body redacted)")
+            else:
+                discovery.inspect("checkOnline", value)
+                if isinstance(value, dict) and value.get("error"):
+                    raise ProbeError("checkOnline returned error")
+        log("checkOnline request accepted; panel online state not established by this response")
+
+
+def record_date(day):
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(day, fmt).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def record_time(row):
+    day, clock, _ = row
+    try:
+        return datetime.fromisoformat(record_date(day) + "T" + clock)
+    except (ValueError, TypeError):
+        return None
+
+
+def new_records(rows, previous):
+    """Multiset high-water mark, preserving multiple same-minute events.
+
+    History has no verified record ID. Identical records are distinguishable
+    only by their multiplicity; bounded to this diagnostic run.
+    """
+    counts = Counter(rows)
+    added = list((counts - previous).elements())
+    previous.update({row: count - previous[row] for row, count in counts.items()
+                     if count > previous[row]})
+    return added
+
+
 async def run(args, email, password):
     discovery = Discovery()
     failures = 0
@@ -63,13 +116,14 @@ async def run(args, email, password):
         log(f"Discovered {len(systems)} panel(s)")
         if args.panel and args.panel > len(systems):
             raise ProbeError("Requested panel not found")
+        targets = []
         for index, system in enumerate(systems, 1):
             if args.panel and index != args.panel:
                 continue
             if not isinstance(system, dict):
                 continue
             serial = system.get("serial_number")
-            if not isinstance(serial, (str, int)):
+            if not isinstance(serial, (str, int)) or not serial:
                 log(f"Panel {index}: missing identifier, skipped")
                 failures += 1
                 continue
@@ -77,12 +131,9 @@ async def run(args, email, password):
                 f"lastDetect={safe_timestamp(system.get('lastDetect'))}")
             if args.check_online:
                 try:
-                    online = await request(session, "POST", "/system/checkOnline",
-                                           token=token, body={"serial_number": serial})
-                    discovery.inspect("checkOnline", online)
-                    log(f"Panel {index}: checkOnline accepted")
-                except ProbeError as exc:
-                    log(f"Panel {index}: checkOnline: {exc}")
+                    await check_online(session, token, serial, discovery)
+                except (ProbeError, aiohttp.ClientError, TimeoutError) as exc:
+                    log(f"Panel {index}: checkOnline failed: {type(exc).__name__}")
                     failures += 1
             for section in system.get("sections") or []:
                 if not isinstance(section, dict):
@@ -92,29 +143,75 @@ async def run(args, email, password):
                     continue
                 for kind in (("1", "2") if args.kind == "both" else
                              ("1",) if args.kind == "events" else ("2",)):
+                    targets.append((index, serial, str(section_id), kind))
+        if not targets:
+            raise ProbeError("No accessible history targets")
+        seen = {}
+        sweeps = queries = new_count = 0
+        started = monotonic()
+        try:
+            while True:
+                sweep_start = monotonic()
+                sweeps += 1
+                for index, serial, section_id, kind in targets:
                     label = f"Panel {index} partition {section_id} history type {kind}"
+                    key = (str(serial), section_id, kind)
+                    queries += 1
                     try:
                         result = await request(session, "POST", "/system/sectionHistory",
                                                token=token, body={"type": kind, "serial_number": serial,
-                                               "section_id": str(section_id), "date": args.date or 0})
+                                               "section_id": section_id, "date": args.date or 0})
                         discovery.inspect("history:" + kind, result)
                         history = result.get("history")
                         if not isinstance(history, list):
                             raise ProbeError("Missing history array")
                         rows = list(history_records(history))
-                        counts = Counter(icon for _, _, icon in rows)
-                        log(f"{label}: groups/rows={len(history)}, decoded={len(rows)}, icons={dict(sorted(counts.items()))}")
                         if history and not rows:
-                            log("Nonempty history with unrecognized record layout; inspect FIELD output")
-                            failures += 1
-                        for day, clock, icon in rows:
+                            raise ProbeError("Nonempty history with unrecognized record layout")
+                        if args.date:
+                            dates = sorted({record_date(day) for day, _, _ in rows if record_date(day)})
+                            matching = sum(record_date(day) == args.date for day, _, _ in rows)
+                            log(f"{label}: server date filter requested={args.date}; "
+                                f"matching={matching}/{len(rows)}; returned range={dates[0] if dates else '-'}"
+                                f"..{dates[-1] if dates else '-'}")
+                            if args.local_date_only:
+                                rows = [row for row in rows if record_date(row[0]) == args.date]
+                        baseline = key not in seen
+                        added = new_records(rows, seen.setdefault(key, Counter()))
+                        counts = Counter(icon for _, _, icon in rows)
+                        log(f"{label}: {'baseline' if baseline else 'refresh'}; "
+                            f"decoded={len(rows)}, new={len(added)}, icons={dict(sorted(counts.items()))}")
+                        if not baseline:
+                            new_count += len(added)
+                        for day, clock, icon in added:
                             if args.all or icon in ICONS:
-                                log(f"{label}: {day} {clock} icon={icon} {ICONS.get(icon, 'unmapped')}")
-                    except ProbeError as exc:
-                        log(f"{label}: {exc}")
+                                log(f"{label}: {'BASELINE' if baseline else 'NEW'} "
+                                    f"{day} {clock} icon={icon} {ICONS.get(icon, 'unmapped')}")
+                        if baseline and kind == "1":
+                            power = [(record_time(row), row[2]) for row in rows if row[2] in (31, 32)]
+                            power = [(stamp, icon) for stamp, icon in power if stamp is not None]
+                            if power:
+                                latest = max(stamp for stamp, _ in power)
+                                codes = {icon for stamp, icon in power if stamp == latest}
+                                state = ("restored" if codes == {32} else "failed" if codes == {31}
+                                         else "ambiguous")
+                                log(f"{label}: last recorded mains event={state} at {latest.isoformat()}; not live telemetry")
+                            else:
+                                log(f"{label}: last recorded mains event unknown")
+                    except (ProbeError, aiohttp.ClientError, TimeoutError, ValueError) as exc:
+                        log(f"{label}: query failed: {type(exc).__name__}"
+                            + (f": {exc}" if isinstance(exc, ProbeError) else ""))
                         failures += 1
                     await asyncio.sleep(0.5)
-        log(f"SUMMARY: failed_queries={failures}")
+                if not args.watch or monotonic() - started >= args.duration:
+                    break
+                await asyncio.sleep(min(max(0, args.watch - (monotonic() - sweep_start)),
+                                        max(0, args.duration - (monotonic() - started))))
+                if monotonic() - started >= args.duration:
+                    break
+        finally:
+            log(f"SUMMARY: sweeps={sweeps}; queries={queries}; new_records={new_count}; failed_queries={failures}")
+
     return int(bool(failures))
 
 
@@ -126,7 +223,16 @@ def main():
                         help="Experimental date filter (YYYY-MM-DD); omit for app default date=0")
     parser.add_argument("--all", action="store_true", help="Show all icon codes, not just diagnostic ones")
     parser.add_argument("--check-online", action="store_true", help="Request app connectivity check once per panel")
+    parser.add_argument("--watch", type=int, default=0, help="Repeat history sweep every N seconds (minimum 60)")
+    parser.add_argument("--duration", type=int, default=3600, help="Watch duration in seconds (maximum 86400)")
+    parser.add_argument("--local-date-only", action="store_true", help="Filter returned records locally to --date")
     args = parser.parse_args()
+    if args.watch != 0 and args.watch < 60:
+        parser.error("--watch must be at least 60 seconds")
+    if not 1 <= args.duration <= 86400:
+        parser.error("--duration must be between 1 and 86400 seconds")
+    if args.local_date_only and not args.date:
+        parser.error("--local-date-only requires --date")
     try:
         return asyncio.run(run(args, input("Sigma Cloud email: ").strip(),
                                getpass("Sigma Cloud password: ")))
