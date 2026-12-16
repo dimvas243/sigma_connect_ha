@@ -11,6 +11,7 @@ from engineio import client as engineio_registry
 
 from .cloud_state import CloudState, StateError, registration_status
 from .cloud_diagnostics import DiagnosticHistory
+from .cloud_commands import Command, CommandError, CommandUncertain, CommandResult
 
 BASE = "https://cloud.sigmasec.eu:3001"
 # Labels based on APK icon names; not verified server-side descriptions.
@@ -127,7 +128,7 @@ class RetryBackoff:
 class CloudClient:
     """Single runner, bounded reconnects, snapshot plus buffered push updates.
 
-    No commands, no mobile notification registration. Callback receives the
+    Explicit commands only; no mobile notification registration. Callback receives the
     client, not credentials or raw payloads. Treat state as unavailable when
     disconnected. Server ordering across HTTP and socket is not guaranteed.
     """
@@ -152,6 +153,86 @@ class CloudClient:
         self.cleanup_error = None
         self._running = False
         self._token = None
+        self._session = None
+        self._command = None
+        self._token_lock = asyncio.Lock()
+
+    async def execute(self, command: Command, timeout=30):
+        """Send once and require a matching fresh push from the same connection.
+
+        Commands are deliberately not queued or replayed after reconnect.
+        """
+        if not isinstance(command, Command) or not 0 < timeout <= 120:
+            raise CommandError("Invalid command or timeout")
+        if self._command is not None:
+            raise CommandError("Another cloud command is in progress")
+        session = self._session
+        if session is None or session.closed or not self._token:
+            raise CommandError("Cloud session unavailable")
+        if not command.validate(self.state):
+            _, target = command.target(self.state)
+            return CommandResult("already_satisfied", target["state" if command.zone is None else "bypass"])
+        event = asyncio.Event()
+        self._command = (command, event, session)
+        submitted = False
+        try:
+            async with self._token_lock:
+                if session is not self._session or session.closed or not self._token:
+                    raise CommandError("Cloud session changed")
+                if not command.validate(self.state):
+                    _, target = command.target(self.state)
+                    return CommandResult("already_satisfied", target["state" if command.zone is None else "bypass"])
+                event.clear()
+                submitted = True
+                self.stats["commands_sent"] += 1
+                await self._send_command(session, command)
+            # A change may arrive before the HTTP response. Do not lose it.
+            await asyncio.wait_for(event.wait(), timeout)
+            if session is not self._session or not command.matches(self.state):
+                raise CommandUncertain("Command confirmation lost; verify panel state")
+            _, target = command.target(self.state)
+            self.stats["commands_confirmed"] += 1
+            return CommandResult("confirmed", target["state" if command.zone is None else "bypass"])
+        except (CloudError, aiohttp.ClientError, TimeoutError, ValueError, CommandError) as exc:
+            if submitted:
+                self.stats["commands_uncertain"] += 1
+                raise CommandUncertain("Command outcome uncertain; verify before retrying") from None
+            raise
+        except asyncio.CancelledError:
+            if submitted:
+                self.stats["commands_uncertain"] += 1
+            raise
+        finally:
+            self._command = None
+
+    async def _send_command(self, session, command):
+        headers = {"Authorization": "Bearer " + self._token}
+        async with session.request("POST", BASE + "/system/change",
+                                   headers=headers, json=command.payload(),
+                                   allow_redirects=False,
+                                   timeout=aiohttp.ClientTimeout(total=15)) as response:
+            body = await response.read()
+            if not body.strip():
+                if not 200 <= response.status < 300:
+                    raise CloudError(f"HTTP {response.status}")
+                return
+            try:
+                value = await response.json(content_type=None)
+            except (ValueError, UnicodeError):
+                raise CloudError("Unexpected command response") from None
+            classify_response(response.status, value, True)
+
+    def _observe_command(self, session, data):
+        if self._command is not None:
+            command, event, owner = self._command
+            if owner is session and command.observes(data) and command.matches(self.state):
+                event.set()
+
+    def _retire_command_session(self, session):
+        if self._session is session:
+            self._session = None
+        if self._command is not None and self._command[2] is session:
+            self._command[1].set()
 
     async def _request(self, session, method, path, body=None):
         headers = {"Authorization": "Bearer " + self._token} if self._token else {}
@@ -164,6 +245,10 @@ class CloudClient:
             return classify_response(response.status, value, bool(self._token))
 
     async def _snapshot(self, session):
+        async with self._token_lock:
+            return await self._snapshot_locked(session)
+
+    async def _snapshot_locked(self, session):
         value = await self._request(session, "GET", "/user/userInfo")
         systems = value.get("systems")
         if not isinstance(systems, list):
@@ -227,6 +312,7 @@ class CloudClient:
         async def disconnect():
             if not retired:
                 self.state.connected = False
+                self._retire_command_session(session)
                 self.history_fresh.clear()
                 stopped.set()
                 self.callback(self)
@@ -238,6 +324,7 @@ class CloudClient:
                 return
             invalid = True
             self.state.connected = False
+            self._retire_command_session(session)
             stopped.set()
 
         @sio.on("change")
@@ -254,12 +341,15 @@ class CloudClient:
                     pending.append(data)
                 return
             try:
-                if self.state.apply(data):
+                changed = self.state.apply(data)
+                self._observe_command(session, data)
+                if changed:
                     self.stats["state_changes"] += 1
                     self.callback(self)
             except StateError:
                 invalid = True
                 self.state.connected = False
+                self._retire_command_session(session)
                 stopped.set()
 
         try:
@@ -277,6 +367,7 @@ class CloudClient:
                 raise CloudError("Connection invalid during snapshot")
             self.diagnostics.retain_panels(self.state.snapshot())
             self.state.connected = True
+            self._session = session
             self.stats["connections"] += 1
             self._backoff.reset()
             self.last_error = None
@@ -313,6 +404,7 @@ class CloudClient:
             raise
         finally:
             retired = True
+            self._retire_command_session(session)
             self.state.connected = False
             self.history_fresh.clear()
             self.callback(self)
@@ -399,3 +491,4 @@ def last_mains_event(rows):
     codes = {icon for stamp, icon in power if stamp == latest}
     return (latest, "restored" if codes == {32} else "failed" if codes == {31}
             else "ambiguous")
+
