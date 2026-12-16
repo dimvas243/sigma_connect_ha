@@ -69,6 +69,22 @@ async def close_socket(sio, session, graceful):
     return error
 
 
+class RetryBackoff:
+    """Bounded retry schedule for consecutive connection failures."""
+    delays = (5, 5, 10, 10, 15, 20, 30)
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._index = 0
+
+    def next_delay(self):
+        delay = self.delays[self._index]
+        self._index = min(self._index + 1, len(self.delays) - 1)
+        return delay
+
+
 class CloudClient:
     """Single runner, bounded reconnects, snapshot plus buffered push updates.
 
@@ -92,6 +108,7 @@ class CloudClient:
         self.last_error = None
         self.stage = "idle"
         self.retry_in = None
+        self._backoff = RetryBackoff()
         self.cleanup_error = None
         self._running = False
         self._token = None
@@ -219,6 +236,7 @@ class CloudClient:
                 raise CloudError("Connection invalid during snapshot")
             self.state.connected = True
             self.stats["connections"] += 1
+            self._backoff.reset()
             self.last_error = None
             self.retry_in = None
             self.stage = "connected"
@@ -267,10 +285,9 @@ class CloudClient:
         if self._running:
             raise RuntimeError("Cloud client already running")
         self._running = True
-        delay = 5
+        self._backoff.reset()
         try:
             while True:
-                began = monotonic()
                 self.cleanup_error = None
                 self.retry_in = None
                 try:
@@ -287,13 +304,11 @@ class CloudClient:
                         socketio.exceptions.ConnectionError, TimeoutError) as exc:
                     self.stats["failures"] += 1
                     self.last_error = f"{self.stage}: {type(exc).__name__}"
-                    if monotonic() - began >= 120:
-                        delay = 5
+                    delay = self._backoff.next_delay()
                     self.stats["retries"] += 1
                     self.retry_in = delay
                     self.callback(self)
                     await asyncio.sleep(delay)
-                    delay = min(delay * 2, 120)
         finally:
             self._token = None
             self.state.connected = False
