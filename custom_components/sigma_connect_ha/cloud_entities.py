@@ -6,7 +6,6 @@ from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity, AlarmControlPanelEntityFeature, AlarmControlPanelState,
 )
 from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySensorDeviceClass
-from homeassistant.components.sensor import SensorEntity
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import Entity, EntityCategory
@@ -184,34 +183,19 @@ class CloudConnectivity(CloudEntity, BinarySensorEntity):
         return self.is_on
 
 
-class CloudReadiness(CloudEntity, BinarySensorEntity):
-    def __init__(self, coordinator, panel, part, home):
-        super().__init__(coordinator, panel, part, kind="ready_home" if home else "ready_away")
-        self.home = home
-        self._attr_name = "Ready for perimeter arming" if home else "Ready for full arming"
-
-    @property
-    def is_on(self):
-        part = self._part
-        return (part.ready_home if self.home else part.ready_away) if part else None
-
-    def _signature(self):
-        return self.available, self.is_on
-
-
-class CloudDiagnostic(CloudEntity, SensorEntity):
+class CloudMainsPower(CloudEntity, BinarySensorEntity):
+    """Last known mains state, inferred from successfully fetched history."""
+    _attr_name = "Mains power"
+    _attr_device_class = BinarySensorDeviceClass.POWER
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(self, coordinator, panel, kind):
-        super().__init__(coordinator, panel, kind=kind)
-        self.kind = kind
-        self._attr_name = {"mains": "Mains power event", "battery_fault": "Battery fault event",
-                           "battery_test": "Battery test event"}[kind]
+    def __init__(self, coordinator, panel):
+        super().__init__(coordinator, panel, kind="mains_power")
 
     @property
     def _diagnostic(self):
         p = self._panel
-        return next((d for d in p.diagnostics if d.kind == self.kind), None) if p else None
+        return next((d for d in p.diagnostics if d.kind == "mains"), None) if p else None
 
     @property
     def available(self):
@@ -219,15 +203,24 @@ class CloudDiagnostic(CloudEntity, SensorEntity):
         return bool(super().available and d and d.fresh)
 
     @property
-    def native_value(self):
+    def is_on(self):
         d = self._diagnostic
-        return d.event.state if d and d.event and d.event.state != "unknown" else None
+        if not self.available:
+            return None
+        if d.event is None:
+            # User-selected assumption after a successful history query,
+            # never from a disconnected panel or failed query.
+            return True
+        return {"failed": False, "restored": True}.get(d.event.state)
 
     @property
     def extra_state_attributes(self):
         d = self._diagnostic
         return {"history_fresh": bool(d and d.fresh),
-                "last_event_local_time": d.event.timestamp.isoformat() if d and d.event else None}
+                "assumed": bool(self.available and d and d.event is None),
+                "last_event": d.event.state if d and d.event else None,
+                "last_event_local_time": d.event.timestamp.isoformat() if d and d.event else None,
+                "source": "cloud_history"}
 
     def _signature(self):
         return self.available, self._diagnostic
@@ -237,15 +230,11 @@ def entities_for_platform(coordinator, view, platform):
     for panel in view.panels:
         if platform == "binary_sensor":
             yield CloudConnectivity(coordinator, panel)
-        if platform == "sensor":
-            for diag in panel.diagnostics:
-                yield CloudDiagnostic(coordinator, panel, diag.kind)
+            yield CloudMainsPower(coordinator, panel)
         for part in panel.partitions:
             if platform == "alarm_control_panel":
                 yield CloudAlarm(coordinator, panel, part)
             elif platform == "binary_sensor":
-                yield CloudReadiness(coordinator, panel, part, False)
-                yield CloudReadiness(coordinator, panel, part, True)
                 for zone in part.zones:
                     yield CloudZone(coordinator, panel, part, zone)
             elif platform == "switch":

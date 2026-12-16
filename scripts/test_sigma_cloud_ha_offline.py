@@ -1,6 +1,7 @@
 """Offline checks for HA adapters using minimal HA doubles, not HA Core."""
 import asyncio
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -52,7 +53,7 @@ module("homeassistant.components.alarm_control_panel",
                                                    ARMED_HOME="armed_home", TRIGGERED="triggered"))
 module("homeassistant.components.binary_sensor",
        BinarySensorEntity=type("BinarySensorEntity", (Entity,), {}),
-       BinarySensorDeviceClass=types.SimpleNamespace(CONNECTIVITY="connectivity"))
+       BinarySensorDeviceClass=types.SimpleNamespace(CONNECTIVITY="connectivity", POWER="power"))
 module("homeassistant.components.sensor", SensorEntity=type("SensorEntity", (Entity,), {}))
 module("homeassistant.components.switch", SwitchEntity=type("SwitchEntity", (Entity,), {}))
 module("homeassistant.exceptions", HomeAssistantError=HomeAssistantError,
@@ -60,6 +61,7 @@ module("homeassistant.exceptions", HomeAssistantError=HomeAssistantError,
        ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}))
 module("homeassistant.helpers.entity", Entity=Entity, EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic"))
 module("homeassistant.helpers.device_registry", DeviceInfo=dict, async_get=lambda hass: hass.registry)
+module("homeassistant.helpers.entity_registry", async_get=lambda hass: hass.entity_registry)
 # Config-flow doubles only exercise routing/business logic, not HA schemas.
 class Flow:
     def __init_subclass__(cls, **kwargs):
@@ -109,7 +111,7 @@ from sigma_cloud_ha_test.cloud_commands import CommandUncertain
 from sigma_cloud_ha_test.cloud_coordinator import CloudView, PanelView, PartitionView, ZoneView, DiagnosticView
 from sigma_cloud_ha_test.cloud_entities import (
     entities_for_platform, async_setup_cloud_platform, CloudAlarm, CloudBypass, CloudZone,
-    CloudDiagnostic, CloudConnectivity, CloudReadiness,
+    CloudMainsPower, CloudConnectivity,
 )
 from sigma_cloud_ha_test.cloud_diagnostics import DiagnosticEvent
 
@@ -183,11 +185,18 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         registry = types.SimpleNamespace(async_get_or_create=types.SimpleNamespace())
         devices = []
         registry.async_get_or_create = lambda **kwargs: devices.append(kwargs)
-        hass = types.SimpleNamespace(data={}, registry=registry, config_entries=types.SimpleNamespace(
+        removed = []
+        entity_registry = types.SimpleNamespace(
+            async_get_entity_id=lambda platform, domain, uid: uid,
+            async_get=lambda uid: types.SimpleNamespace(config_entry_id="entry"),
+            async_remove=removed.append)
+        hass = types.SimpleNamespace(data={}, registry=registry, entity_registry=entity_registry,
+            config_entries=types.SimpleNamespace(
             async_forward_entry_setups=AsyncMock(), async_unload_platforms=AsyncMock(return_value=True)))
         with patch.object(cloud_setup, "CloudCoordinator", return_value=coordinator):
             self.assertTrue(await cloud_setup.async_setup_cloud_entry(hass, entry))
         self.assertEqual(len(devices), 3)  # physical panel and its two partitions
+        self.assertEqual(len(removed), 7)  # four readiness + three event sensors
         self.assertIn("entry", hass.data["sigma_connect_ha"])
         hass.config_entries.async_forward_entry_setups.assert_awaited_once()
         self.assertTrue(await cloud_setup.async_unload_cloud_entry(hass, entry))
@@ -243,8 +252,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     def test_entity_counts_and_unique_ids(self):
         combined = []
-        for platform, expected in (("alarm_control_panel", 2), ("binary_sensor", 7),
-                                   ("switch", 2), ("sensor", 3)):
+        for platform, expected in (("alarm_control_panel", 2), ("binary_sensor", 4),
+                                   ("switch", 2), ("sensor", 0)):
             entries = self.entities(platform)
             self.assertEqual(len(entries), expected)
             combined.extend(entries)
@@ -282,19 +291,43 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await alarm.async_alarm_arm_home()
         self.assertEqual(len(self.coordinator.calls), 5)
 
-    def test_availability_and_diagnostics(self):
+    def test_availability_and_mains(self):
         zone = next(e for e in self.entities("binary_sensor") if isinstance(e, CloudZone))
         connection = next(e for e in self.entities("binary_sensor") if isinstance(e, CloudConnectivity))
-        mains, battery, _ = self.entities("sensor")
-        self.assertEqual(mains.native_value, "failed")
-        self.assertIsNone(battery.native_value)
-        self.assertTrue(battery.available)  # fresh history, no known event
+        mains = next(e for e in self.entities("binary_sensor") if isinstance(e, CloudMainsPower))
+        self.assertFalse(mains.is_on)
+        self.assertFalse(mains.extra_state_attributes["assumed"])
+        self.assertEqual(self.entities("sensor"), [])
         self.coordinator.push(view(available=False))
         self.assertFalse(zone.available)
         self.assertIsNone(zone.is_on)
         self.assertTrue(connection.available)
         self.assertFalse(connection.is_on)
         self.assertFalse(mains.available)
+        self.assertIsNone(mains.is_on)
+
+    def test_mains_assumption_fresh_history_only(self):
+        mains = next(e for e in self.entities("binary_sensor") if isinstance(e, CloudMainsPower))
+        def diagnostic(event, fresh):
+            base = view()
+            panel = replace(base.panels[0], diagnostics=(DiagnosticView("mains", event, fresh),))
+            self.coordinator.push(replace(base, panels=(panel,)))
+        diagnostic(None, False)
+        self.assertFalse(mains.available)
+        self.assertIsNone(mains.is_on)
+        diagnostic(None, True)
+        self.assertTrue(mains.available)
+        self.assertTrue(mains.is_on)
+        self.assertTrue(mains.extra_state_attributes["assumed"])
+        stamp = datetime(2026, 12, 16, 20, 0)
+        diagnostic(DiagnosticEvent(stamp, frozenset({31})), True)
+        self.assertFalse(mains.is_on)
+        self.assertFalse(mains.extra_state_attributes["assumed"])
+        diagnostic(DiagnosticEvent(stamp, frozenset({32})), True)
+        self.assertTrue(mains.is_on)
+        self.assertFalse(mains.extra_state_attributes["assumed"])
+        diagnostic(DiagnosticEvent(stamp, frozenset({31, 32})), True)
+        self.assertIsNone(mains.is_on)
 
     async def test_new_zone_created_once(self):
         added = []

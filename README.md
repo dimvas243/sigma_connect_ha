@@ -216,8 +216,7 @@ account connection and does not require the panel's IP address or PIN.
 Local HTTP and native TCP remain separate connection choices.
 
 The integration creates alarm controls, generic zone binary sensors, zone
-bypass switches, arming-readiness indicators, connectivity and historical
-diagnostic sensors. Shared zones retain each partition membership. Entity
+bypass switches, connectivity and a history-based mains power binary sensor. Shared zones retain each partition membership. Entity
 identities are independent of labels; existing local entities are not migrated
 or replaced. Panel selection can be changed through the cloud entry's options.
 
@@ -228,8 +227,12 @@ integration. The original standalone protocol probe still uses the pinned
 legacy packages for comparison.
 
 Cloud commands use the configured account and HA access permissions, not
-a panel PIN, and require a matching cloud state update. Historical mains and
-battery diagnostic sensors are event-based, not live power/voltage telemetry.
+a panel PIN, and require a matching cloud state update. Concurrent requests
+are queued on the current session, not replayed after reconnect or uncertainty. Mains power is inferred from successfully fetched history: on if restored
+or no mains event has been recorded (marked assumed), off if failed, unknown
+for conflicting events, and unavailable when history is stale. Battery fault
+and test history is retained internally, not exposed as entities. This is
+not live power/voltage telemetry.
 Battery voltage, hybrid transport, diagnostic persistence across restarts
 and cloud on-demand history queries are not included in this experimental mode.
 

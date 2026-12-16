@@ -109,20 +109,49 @@ class CloudClient:
         self._token = None
         self._session = None
         self._command = None
+        self._command_lock = asyncio.Lock()
+        self._command_waiters = 0
+        self._command_epoch = 0
         self._token_lock = asyncio.Lock()
 
     async def execute(self, command: Command, timeout=30):
-        """Send once and require a matching fresh push from the same connection.
+        """Serialize commands on one account connection; never replay them.
 
-        Commands are deliberately not queued or replayed after reconnect.
+        Queued commands are bound to the session and confirmation epoch that
+        existed when requested. A lost session or uncertain command discards
+        pending work rather than silently sending it later.
         """
         if not isinstance(command, Command) or not 0 < timeout <= 120:
             raise CommandError("Invalid command or timeout")
-        if self._command is not None:
-            raise CommandError("Another cloud command is in progress")
         session = self._session
         if session is None or session.closed or not self._token:
             raise CommandError("Cloud session unavailable")
+        if self._command_waiters >= 64:
+            raise CommandError("Cloud command queue is full; command not sent")
+        epoch = self._command_epoch
+        self._command_waiters += 1
+        if self._command_lock.locked():
+            self.stats["commands_queued"] += 1
+        try:
+            # Bound queue wait separately from the confirmation deadline.
+            try:
+                async with asyncio.timeout(180):
+                    await self._command_lock.acquire()
+            except TimeoutError:
+                raise CommandError("Cloud command queue timed out; command not sent") from None
+            try:
+                if session is not self._session or session.closed or not self._token:
+                    raise CommandError("Cloud session changed; queued command not sent")
+                if epoch != self._command_epoch:
+                    raise CommandError("Earlier cloud command outcome uncertain; queued command not sent")
+                return await self._execute_one(session, command, timeout)
+            finally:
+                self._command_lock.release()
+        finally:
+            self._command_waiters -= 1
+
+    async def _execute_one(self, session, command, timeout):
+        """Validate just before transmission and await a matching push."""
         if not command.validate(self.state):
             _, target = command.target(self.state)
             return CommandResult("already_satisfied", target["state" if command.zone is None else "bypass"])
@@ -150,11 +179,13 @@ class CloudClient:
         except (CloudError, aiohttp.ClientError, TimeoutError, ValueError, CommandError) as exc:
             if submitted:
                 self.stats["commands_uncertain"] += 1
+                self._command_epoch += 1
                 raise CommandUncertain("Command outcome uncertain; verify before retrying") from None
             raise
         except asyncio.CancelledError:
             if submitted:
                 self.stats["commands_uncertain"] += 1
+                self._command_epoch += 1
             raise
         finally:
             self._command = None
