@@ -3,7 +3,8 @@
 import argparse
 import asyncio
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, time, timezone
+from zoneinfo import ZoneInfo
 from getpass import getpass
 import re
 import json
@@ -14,6 +15,15 @@ import aiohttp
 from test_sigma_cloud import BASE, request, ProbeError, Discovery, log, scalar
 
 ICONS = {
+    17: "PIR tamper", 18: "PIR tamper recovery",
+    24: "Siren fault", 25: "Siren recovery",
+    26: "Peripheral fault", 27: "Peripheral recovery",
+    28: "Telephone fault", 29: "Telephone recovery",
+    55: "Security connection error",
+    63: "Receiver tamper", 64: "Receiver tamper recovery",
+    65: "Wireless peripheral alarm", 66: "Wireless peripheral recovery",
+    69: "Receiver warning", 70: "Receiver OK",
+    71: "Wireless peripheral fault", 72: "Wireless peripheral recovery",
     31: "Mains power failure", 32: "Mains power restored",
     33: "Low battery", 34: "Battery restored",
     35: "Electrical board fault", 36: "Electrical board recovery",
@@ -23,6 +33,15 @@ ICONS = {
     67: "Wireless peripheral low battery", 68: "Wireless peripheral battery restored",
     75: "Battery test failure", 76: "Battery test success",
 }
+
+
+def date_payload(day, zone):
+    """Experimental app-style calendar range, local midnight as UTC ISO."""
+    if not day:
+        return 0
+    stamp = datetime.combine(date.fromisoformat(day), time.min, ZoneInfo(zone))
+    iso = stamp.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return [iso, iso]
 
 
 def safe_timestamp(value):
@@ -82,7 +101,7 @@ def record_date(day):
 def record_time(row):
     day, clock, _ = row
     try:
-        return datetime.fromisoformat(record_date(day) + "T" + clock)
+        return datetime.strptime(record_date(day) + " " + clock, "%Y-%m-%d %H:%M")
     except (ValueError, TypeError):
         return None
 
@@ -114,6 +133,8 @@ async def run(args, email, password):
         systems = info.get("systems")
         if not isinstance(systems, list):
             raise ProbeError("Missing systems list")
+        if isinstance(info.get("token"), str) and info["token"]:
+            token = info["token"]
         log(f"Discovered {len(systems)} panel(s)")
         if args.panel and args.panel > len(systems):
             raise ProbeError("Requested panel not found")
@@ -161,7 +182,7 @@ async def run(args, email, password):
                     try:
                         result = await request(session, "POST", "/system/sectionHistory",
                                                token=token, body={"type": kind, "serial_number": serial,
-                                               "section_id": section_id, "date": args.date or 0})
+                                               "section_id": section_id, "date": date_payload(args.date, args.timezone)})
                         discovery.inspect("history:" + kind, result)
                         history = result.get("history")
                         if not isinstance(history, list):
@@ -222,6 +243,7 @@ def main():
     parser.add_argument("--kind", choices=("events", "actions", "both"), default="both")
     parser.add_argument("--date", type=lambda s: date.fromisoformat(s).isoformat(),
                         help="Experimental date filter (YYYY-MM-DD); omit for app default date=0")
+    parser.add_argument("--timezone", default="Europe/Athens", help="Calendar timezone for experimental date range")
     parser.add_argument("--all", action="store_true", help="Show all icon codes, not just diagnostic ones")
     parser.add_argument("--check-online", action="store_true", help="Request app connectivity check once per panel")
     parser.add_argument("--watch", type=int, default=0, help="Repeat history sweep every N seconds (minimum 60)")
