@@ -296,7 +296,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         connection = next(e for e in self.entities("binary_sensor") if isinstance(e, CloudConnectivity))
         mains = next(e for e in self.entities("binary_sensor") if isinstance(e, CloudMainsPower))
         self.assertFalse(mains.is_on)
-        self.assertFalse(mains.extra_state_attributes["assumed"])
+        self.assertNotIn("assumed", mains.extra_state_attributes)
         self.assertEqual(self.entities("sensor"), [])
         self.coordinator.push(view(available=False))
         self.assertFalse(zone.available)
@@ -306,7 +306,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(mains.available)
         self.assertIsNone(mains.is_on)
 
-    def test_mains_assumption_fresh_history_only(self):
+    def test_mains_initial_history_without_event_is_on(self):
         mains = next(e for e in self.entities("binary_sensor") if isinstance(e, CloudMainsPower))
         def diagnostic(event, fresh):
             base = view()
@@ -318,14 +318,15 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         diagnostic(None, True)
         self.assertTrue(mains.available)
         self.assertTrue(mains.is_on)
-        self.assertTrue(mains.extra_state_attributes["assumed"])
+        self.assertNotIn("assumed", mains.extra_state_attributes)
+        self.assertIsNone(mains.extra_state_attributes["last_event"])
         stamp = datetime(2026, 12, 16, 20, 0)
         diagnostic(DiagnosticEvent(stamp, frozenset({31})), True)
         self.assertFalse(mains.is_on)
-        self.assertFalse(mains.extra_state_attributes["assumed"])
+        self.assertNotIn("assumed", mains.extra_state_attributes)
         diagnostic(DiagnosticEvent(stamp, frozenset({32})), True)
         self.assertTrue(mains.is_on)
-        self.assertFalse(mains.extra_state_attributes["assumed"])
+        self.assertNotIn("assumed", mains.extra_state_attributes)
         diagnostic(DiagnosticEvent(stamp, frozenset({31, 32})), True)
         self.assertIsNone(mains.is_on)
 

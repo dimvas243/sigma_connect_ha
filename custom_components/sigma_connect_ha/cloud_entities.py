@@ -208,8 +208,8 @@ class CloudMainsPower(CloudEntity, BinarySensorEntity):
         if not self.available:
             return None
         if d.event is None:
-            # User-selected assumption after a successful history query,
-            # never from a disconnected panel or failed query.
+            # Successful initial history scan: no mains event means On.
+            # Never use this default before history is fresh.
             return True
         return {"failed": False, "restored": True}.get(d.event.state)
 
@@ -217,7 +217,6 @@ class CloudMainsPower(CloudEntity, BinarySensorEntity):
     def extra_state_attributes(self):
         d = self._diagnostic
         return {"history_fresh": bool(d and d.fresh),
-                "assumed": bool(self.available and d and d.event is None),
                 "last_event": d.event.state if d and d.event else None,
                 "last_event_local_time": d.event.timestamp.isoformat() if d and d.event else None,
                 "source": "cloud_history"}

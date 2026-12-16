@@ -229,7 +229,7 @@ legacy packages for comparison.
 Cloud commands use the configured account and HA access permissions, not
 a panel PIN, and require a matching cloud state update. Concurrent requests
 are queued on the current session, not replayed after reconnect or uncertainty. Mains power is inferred from successfully fetched history: on if restored
-or no mains event has been recorded (marked assumed), off if failed, unknown
+or no mains event has been returned by the successful history scan, off if failed, unknown
 for conflicting events, and unavailable when history is stale. Battery fault
 and test history is retained internally, not exposed as entities. This is
 not live power/voltage telemetry.
