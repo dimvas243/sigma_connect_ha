@@ -15,7 +15,6 @@ package.__path__ = [str(Path(__file__).resolve().parents[1] /
                         "custom_components" / "sigma_connect_ha")]
 sys.modules[package.__name__] = package
 from sigma_cloud_probe.cloud_client import CloudClient, AuthError, last_mains_event
-from sigma_cloud_probe.cloud_state import detection_age
 
 
 async def run(args):
@@ -35,9 +34,11 @@ async def run(args):
                           for sid in panel["sections"]
                           if (key, sid) in client.history_fresh)
             summary.append((index, client.state.available(key), sections, power))
-        current = (client.state.connected, summary, client.last_error)
+        current = (client.state.connected, summary, client.last_error,
+                   client.retry_in, client.cleanup_error)
         if current != previous:
-            log(f"connected={current[0]}; error={current[2]}; panels={summary}")
+            log(f"connected={current[0]}; error={current[2]}; "
+                f"retry_in={current[3]}; cleanup_error={current[4]}; panels={summary}")
             previous = current
 
     client = CloudClient(input("Sigma Cloud email: ").strip(),
