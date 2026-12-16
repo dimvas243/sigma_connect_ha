@@ -10,6 +10,7 @@ import socketio
 from engineio import client as engineio_registry
 
 from .cloud_state import CloudState, StateError, registration_status
+from .cloud_diagnostics import DiagnosticHistory
 
 BASE = "https://cloud.sigmasec.eu:3001"
 # Labels based on APK icon names; not verified server-side descriptions.
@@ -142,6 +143,7 @@ class CloudClient:
         self.state = CloudState()
         self.stats = Counter()
         self.history = {}
+        self.diagnostics = DiagnosticHistory()
         self.history_fresh = {}
         self.last_error = None
         self.stage = "idle"
@@ -185,6 +187,7 @@ class CloudClient:
                     rows = parse_history(value.get("history"))
                     old = self.history.get(key)
                     self.history[key] = rows
+                    self.diagnostics.ingest(serial, rows)
                     self.history_fresh[key] = monotonic()
                     self.stats["history_requests"] += 1
                     if old is not None:
@@ -272,6 +275,7 @@ class CloudClient:
             buffering = False
             if invalid or stopped.is_set():
                 raise CloudError("Connection invalid during snapshot")
+            self.diagnostics.retain_panels(self.state.snapshot())
             self.state.connected = True
             self.stats["connections"] += 1
             self._backoff.reset()
