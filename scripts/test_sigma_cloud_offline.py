@@ -10,7 +10,7 @@ package.__path__ = [str(Path(__file__).resolve().parents[1] /
                         "custom_components" / "sigma_connect_ha")]
 sys.modules[package.__name__] = package
 from sigma_cloud_test.cloud_state import CloudState, StateError
-from sigma_cloud_test.cloud_client import parse_history, last_mains_event, CloudError
+from sigma_cloud_test.cloud_client import parse_history, last_mains_event, CloudError, RetryBackoff
 
 
 def panel(serial):
@@ -91,6 +91,20 @@ class HistoryTests(unittest.TestCase):
         self.assertIsNone(last_mains_event(parse_history([])))
         with self.assertRaises(CloudError):
             parse_history([{"items": [{}]}])
+
+
+class RetryTests(unittest.TestCase):
+    def test_schedule_and_cap(self):
+        retry = RetryBackoff()
+        self.assertEqual([retry.next_delay() for _ in range(10)],
+                         [5, 5, 10, 10, 15, 20, 30, 30, 30, 30])
+
+    def test_reset_after_recovery(self):
+        retry = RetryBackoff()
+        for _ in range(10):
+            retry.next_delay()
+        retry.reset()
+        self.assertEqual([retry.next_delay() for _ in range(3)], [5, 5, 10])
 
 
 if __name__ == "__main__":
