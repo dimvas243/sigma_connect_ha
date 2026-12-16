@@ -21,12 +21,6 @@ async def async_setup(hass: HomeAssistant, _: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Create the config‑entry and a device so the tile is shown."""
     if entry.data.get(CONF_CONNECTION_MODE) == MODE_CLOUD:
-        from homeassistant.exceptions import ConfigEntryError
-        from .cloud_dependencies import async_ensure_cloud_dependencies, CloudDependencyError
-        try:
-            await async_ensure_cloud_dependencies(hass)
-        except CloudDependencyError as exc:
-            raise ConfigEntryError(str(exc)) from exc
         from .cloud_setup import async_setup_cloud_entry
         return await async_setup_cloud_entry(hass, entry)
     from homeassistant.loader import async_get_integration

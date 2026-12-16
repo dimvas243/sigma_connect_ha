@@ -67,8 +67,7 @@
       "already_configured": "This alarm is already configured.",
       "no_cloud_panels": "No registered unconfigured panels were found.",
       "reauth_not_supported": "Reauthentication is not supported for this connection mode.",
-      "reauth_successful": "Reauthentication successful.",
-      "cloud_dependencies": "Cloud mode requires the legacy Socket.IO and Engine.IO versions. They are unavailable or conflict with installed packages; existing packages have not been downgraded."
+      "reauth_successful": "Reauthentication successful."
     }
   },
   "options": {
@@ -110,8 +109,7 @@
     },
     "abort": {
       "cannot_connect": "Could not connect to Sigma Cloud. Reload or reauthenticate the integration.",
-      "no_cloud_panels": "No registered panels are available.",
-      "cloud_dependencies": "Cloud mode requires the legacy Socket.IO and Engine.IO versions. They are unavailable or conflict with installed packages; existing packages have not been downgraded."
+      "no_cloud_panels": "No registered panels are available."
     }
   }
 }

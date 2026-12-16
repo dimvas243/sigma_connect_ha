@@ -3,12 +3,10 @@ import asyncio
 from collections import Counter
 from datetime import datetime
 from time import monotonic
-from urllib.parse import urlencode
 
 import aiohttp
-import socketio
-from engineio import client as engineio_registry
 
+from .cloud_socket import CloudSocket, SocketError
 from .cloud_state import CloudState, StateError, registration_status
 from .cloud_diagnostics import DiagnosticHistory
 from .cloud_commands import Command, CommandError, CommandUncertain, CommandResult
@@ -63,50 +61,6 @@ def classify_response(status, value, authenticated):
     if not isinstance(value, dict) or value.get("error"):
         raise CloudError("Invalid or rejected response")
     return value
-
-
-async def close_socket(sio, session, graceful):
-    """Retire one legacy socket and its owned HTTP session.
-
-    Engine.IO 3.14.2 closes even externally supplied sessions in _reset.
-    Its ping loop can swallow cancellation while connected, so change state
-    before cancelling. Never reuse this session for the next attempt.
-    """
-    engine = sio.eio
-    error = None
-    if graceful and (sio.connected or engine.state == "connected"):
-        try:
-            await asyncio.wait_for(sio.disconnect(), 3)
-        except Exception as exc:
-            error = type(exc).__name__
-    engine.state = "disconnecting"
-    sio.connected = False
-    tasks = {getattr(engine, name, None) for name in
-             ("read_loop_task", "write_loop_task", "ping_loop_task")}
-    tasks.discard(None)
-    tasks.discard(asyncio.current_task())
-    if engine.ping_loop_event:
-        engine.ping_loop_event.set()
-    for task in tasks:
-        if not task.done():
-            task.cancel()
-    # Closing the connector aborts in-flight websocket and polling I/O.
-    await session.close()
-    if tasks:
-        _, pending = await asyncio.wait(tasks, timeout=3)
-        for task in tasks - pending:
-            if not task.cancelled():
-                task.exception()
-        if pending:
-            error = "BackgroundTasksPending"
-            for task in pending:
-                task.cancel()
-    engine.state = "disconnected"
-    try:
-        engineio_registry.connected_clients.remove(engine)
-    except ValueError:
-        pass
-    return error
 
 
 class RetryBackoff:
@@ -293,8 +247,7 @@ class CloudClient:
         if not isinstance(token, str) or not token:
             raise AuthError("Login rejected")
         self._token = token
-        sio = socketio.AsyncClient(http_session=session, reconnection=False,
-                                   logger=False, engineio_logger=False)
+        sio = CloudSocket(session)
         stopped = asyncio.Event()
         ready = asyncio.Event()
         pending = []
@@ -354,7 +307,7 @@ class CloudClient:
 
         try:
             self.stage = "socket_connect"
-            await asyncio.wait_for(sio.connect(BASE + "?" + urlencode({"token": token})), 15)
+            await asyncio.wait_for(sio.connect(BASE, token), 15)
             await asyncio.wait_for(ready.wait(), 15)
             # Subscribe first to avoid losing updates during the snapshot.
             self.stage = "snapshot"
@@ -408,7 +361,7 @@ class CloudClient:
             self.state.connected = False
             self.history_fresh.clear()
             self.callback(self)
-            self.cleanup_error = await close_socket(sio, session, graceful=healthy)
+            self.cleanup_error = await sio.close(graceful=healthy)
             if self.cleanup_error:
                 self.stats["cleanup_failures"] += 1
                 self.callback(self)
@@ -427,8 +380,7 @@ class CloudClient:
                 self.cleanup_error = None
                 self.retry_in = None
                 try:
-                    # Engine.IO 3 owns and closes its supplied HTTP session.
-                    # Allocate a fresh session for every connection attempt.
+                    # Own a fresh HTTP/WebSocket session for each attempt.
                     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20),
                                                      trust_env=False) as session:
                         await self._connection(session)
@@ -451,7 +403,7 @@ class CloudClient:
                     self.callback(self)
                     raise
                 except (CloudError, StateError, aiohttp.ClientError,
-                        socketio.exceptions.ConnectionError, TimeoutError) as exc:
+                        SocketError, TimeoutError) as exc:
                     self.stats["failures"] += 1
                     self.last_error = f"{self.stage}: {type(exc).__name__}"
                     delay = self._backoff.next_delay()

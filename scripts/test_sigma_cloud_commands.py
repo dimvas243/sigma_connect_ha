@@ -13,13 +13,6 @@ sys.modules[package.__name__] = package
 
 # The command tests exercise HTTP and push boundaries using fake sessions;
 # legacy Socket.IO is not needed for this isolated test suite.
-try:
-    import socketio
-except ImportError:
-    sys.modules["socketio"] = types.ModuleType("socketio")
-    engine = types.ModuleType("engineio")
-    engine.client = types.SimpleNamespace()
-    sys.modules["engineio"] = engine
 
 from sigma_cloud_test.cloud_client import CloudClient
 from sigma_cloud_test.cloud_commands import Command, CommandError, CommandUncertain

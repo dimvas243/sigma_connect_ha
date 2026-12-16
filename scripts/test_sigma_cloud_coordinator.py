@@ -1,12 +1,13 @@
 """Read-only live test of the account-level cloud coordinator."""
 import argparse
 import asyncio
+from datetime import datetime
 from pathlib import Path
 import sys
 import types
 
 from cloud_credentials import add_credentials_argument, read_credentials, CredentialError
-from test_sigma_cloud import check_dependencies, log, ProbeError
+
 
 package = types.ModuleType("sigma_cloud_coord_probe")
 package.__path__ = [str(Path(__file__).resolve().parents[1] /
@@ -14,6 +15,10 @@ package.__path__ = [str(Path(__file__).resolve().parents[1] /
 sys.modules[package.__name__] = package
 from sigma_cloud_coord_probe.cloud_client import AuthError
 from sigma_cloud_coord_probe.cloud_coordinator import CloudCoordinator, CoordinatorError
+
+
+def log(message):
+    print(f"{datetime.now().astimezone().isoformat(timespec='milliseconds')} {message}", flush=True)
 
 
 async def run(args):
@@ -65,9 +70,8 @@ def main():
     if not 1 <= args.duration <= 86400:
         parser.error("duration must be 1..86400 seconds")
     try:
-        check_dependencies()
         return asyncio.run(run(args))
-    except (CredentialError, ProbeError, CoordinatorError, AuthError) as exc:
+    except (CredentialError, CoordinatorError, AuthError) as exc:
         log(str(exc))
         return 1
     except KeyboardInterrupt:

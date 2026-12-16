@@ -12,13 +12,6 @@ package = types.ModuleType("sigma_cloud_coord_test")
 package.__path__ = [str(Path(__file__).resolve().parents[1] /
                         "custom_components" / "sigma_connect_ha")]
 sys.modules[package.__name__] = package
-try:
-    import socketio
-except ImportError:
-    sys.modules["socketio"] = types.ModuleType("socketio")
-    engine = types.ModuleType("engineio")
-    engine.client = types.SimpleNamespace()
-    sys.modules["engineio"] = engine
 
 from sigma_cloud_coord_test.cloud_client import AuthError
 from sigma_cloud_coord_test.cloud_commands import CommandError, CommandResult, CommandUncertain

@@ -92,14 +92,8 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 for serial in entry.options.get(CONF_CLOUD_PANELS, entry.data.get(CONF_CLOUD_PANELS, ()))}
 
     async def async_step_cloud(self, user_input=None):
-        from .cloud_dependencies import async_ensure_cloud_dependencies, CloudDependencyError
-
         errors = {}
         if user_input is not None:
-            try:
-                await async_ensure_cloud_dependencies(self.hass)
-            except CloudDependencyError:
-                return self.async_abort(reason="cloud_dependencies")
             from .cloud_client import AuthError, CloudError
             from .cloud_state import StateError
             from .cloud_config import async_discover_account, account_unique_id, panel_choices
@@ -154,11 +148,6 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input=None):
-        from .cloud_dependencies import async_ensure_cloud_dependencies, CloudDependencyError
-        try:
-            await async_ensure_cloud_dependencies(self.hass)
-        except CloudDependencyError:
-            return self.async_abort(reason="cloud_dependencies")
         from .cloud_client import AuthError, CloudError
         from .cloud_state import StateError
         from .cloud_config import async_discover_account, panel_choices
@@ -251,11 +240,6 @@ class CloudOptionsFlowHandler(config_entries.OptionsFlow):
         return await self.async_step_cloud_options(user_input)
 
     async def async_step_cloud_options(self, user_input=None):
-        from .cloud_dependencies import async_ensure_cloud_dependencies, CloudDependencyError
-        try:
-            await async_ensure_cloud_dependencies(self.hass)
-        except CloudDependencyError:
-            return self.async_abort(reason="cloud_dependencies")
         from .cloud_client import AuthError, CloudError
         from .cloud_state import StateError
         from .cloud_config import async_discover_account, panel_choices, validate_selection

@@ -221,12 +221,11 @@ diagnostic sensors. Shared zones retain each partition membership. Entity
 identities are independent of labels; existing local entities are not migrated
 or replaced. Panel selection can be changed through the cloud entry's options.
 
-Cloud mode requires the legacy Socket.IO 4.6.1 and Engine.IO 3.14.2 Python
-packages. The setup checks them only for cloud entries and refuses to downgrade
-an already installed incompatible version. Do not manually force a downgrade
-on a Home Assistant installation with other integrations. The packages are
-shared within HA, so compatibility should be tested on a non-production
-installation first.
+Cloud mode uses a native Engine.IO 3 / Socket.IO 2 JSON event receiver
+over WebSocket with Home Assistant's existing aiohttp library. No legacy
+Socket.IO or Engine.IO Python packages are installed or downgraded by the
+integration. The original standalone protocol probe still uses the pinned
+legacy packages for comparison.
 
 Cloud commands use the configured account and HA access permissions, not
 a panel PIN, and require a matching cloud state update. Historical mains and

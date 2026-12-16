@@ -7,7 +7,6 @@ import sys
 import types
 import unittest
 from unittest.mock import patch, AsyncMock
-from importlib.metadata import PackageNotFoundError
 
 package = types.ModuleType("sigma_cloud_ha_test")
 package.__path__ = [str(Path(__file__).resolve().parents[1] /
@@ -61,7 +60,6 @@ module("homeassistant.exceptions", HomeAssistantError=HomeAssistantError,
        ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}))
 module("homeassistant.helpers.entity", Entity=Entity, EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic"))
 module("homeassistant.helpers.device_registry", DeviceInfo=dict, async_get=lambda hass: hass.registry)
-module("homeassistant.requirements", async_process_requirements=AsyncMock())
 # Config-flow doubles only exercise routing/business logic, not HA schemas.
 class Flow:
     def __init_subclass__(cls, **kwargs):
@@ -100,14 +98,8 @@ module("homeassistant.helpers.selector", TextSelector=lambda config: config,
        TextSelectorConfig=lambda **kw: kw,
        TextSelectorType=types.SimpleNamespace(EMAIL="email", PASSWORD="password"))
 
-try:
-    import socketio
-except ImportError:
-    module("socketio")
-    module("engineio", client=types.SimpleNamespace())
 
 from sigma_cloud_ha_test.cloud_config import account_unique_id, panel_choices, validate_selection
-from sigma_cloud_ha_test import cloud_dependencies as deps
 from sigma_cloud_ha_test import config_flow as flow
 from sigma_cloud_ha_test import cloud_config, cloud_setup
 from sigma_cloud_ha_test.cloud_client import AuthError
@@ -180,26 +172,6 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 validate_selection(bad, choices)
 
-    async def test_dependencies_refuse_downgrade(self):
-        hass = types.SimpleNamespace(async_add_executor_job=AsyncMock(side_effect=lambda fn: fn()))
-        with patch.object(deps, "version", return_value="5.17.0"), \
-                patch.object(deps, "async_process_requirements", new_callable=AsyncMock) as install:
-            with self.assertRaises(deps.CloudDependencyError):
-                await deps.async_ensure_cloud_dependencies(hass)
-            install.assert_not_called()
-
-    async def test_dependencies_install_only_if_missing(self):
-        hass = types.SimpleNamespace(async_add_executor_job=AsyncMock(
-            side_effect=[["python-socketio==4.6.1"], []]))
-        with patch.object(deps, "async_process_requirements", new_callable=AsyncMock) as install:
-            await deps.async_ensure_cloud_dependencies(hass)
-            install.assert_awaited_once()
-            self.assertEqual(install.call_args.args[2], ["python-socketio==4.6.1"])
-        hass.async_add_executor_job = AsyncMock(return_value=[])
-        with patch.object(deps, "async_process_requirements", new_callable=AsyncMock) as install:
-            await deps.async_ensure_cloud_dependencies(hass)
-            install.assert_not_called()
-
     async def test_cloud_setup_and_unload(self):
         coordinator = self.coordinator
         coordinator.start = AsyncMock()
@@ -232,8 +204,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         state = CloudState()
         state.replace([{"serial_number": "A", "name": "First", "status": 1,
                         "sections": [{"id": "1", "zones": [{"id": "4"}]}]}])
-        with patch.object(deps, "async_ensure_cloud_dependencies", new_callable=AsyncMock), \
-                patch.object(cloud_config, "async_discover_account", new_callable=AsyncMock,
+        with patch.object(cloud_config, "async_discover_account", new_callable=AsyncMock,
                              return_value=discover_topology(state)):
             result = await f.async_step_cloud({"cloud_email": "a@example.com", "password": "fake"})
         self.assertEqual(result["step_id"], "cloud_panels")
@@ -248,8 +219,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     async def test_config_flow_auth_failure(self):
         f = flow.SigmaAlarmConfigFlow()
         f.hass = object()
-        with patch.object(deps, "async_ensure_cloud_dependencies", new_callable=AsyncMock), \
-                patch.object(cloud_config, "async_discover_account", new_callable=AsyncMock,
+        with patch.object(cloud_config, "async_discover_account", new_callable=AsyncMock,
                              side_effect=AuthError("test")):
             result = await f.async_step_cloud({"cloud_email": "a@example.com", "password": "fake"})
         self.assertEqual(result["errors"]["base"], "invalid_auth")
@@ -264,8 +234,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         state = CloudState()
         state.replace([{"serial_number": "A", "status": 1,
                         "sections": [{"id": "1", "zones": [{"id": "4"}]}]}])
-        with patch.object(deps, "async_ensure_cloud_dependencies", new_callable=AsyncMock), \
-                patch.object(cloud_config, "async_discover_account", new_callable=AsyncMock,
+        with patch.object(cloud_config, "async_discover_account", new_callable=AsyncMock,
                              return_value=discover_topology(state)):
             form = await options.async_step_init()
             self.assertEqual(form["step_id"], "cloud_options")
