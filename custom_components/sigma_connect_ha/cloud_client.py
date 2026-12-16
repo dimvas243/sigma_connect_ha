@@ -9,12 +9,29 @@ import aiohttp
 import socketio
 from engineio import client as engineio_registry
 
-from .cloud_state import CloudState, StateError
+from .cloud_state import CloudState, StateError, registration_status
 
 BASE = "https://cloud.sigmasec.eu:3001"
-EVENT_CODES = {31: "Mains failure", 32: "Mains restored", 33: "Low battery",
-               34: "Battery restored", 37: "Successful periodic communication test",
-               59: "LAN failure", 61: "LAN restored"}
+# Labels based on APK icon names; not verified server-side descriptions.
+EVENT_CODES = {
+    17: "PIR tamper", 18: "PIR tamper recovery",
+    24: "Siren fault", 25: "Siren recovery",
+    26: "Peripheral fault", 27: "Peripheral recovery",
+    28: "Telephone fault", 29: "Telephone recovery",
+    31: "Mains failure", 32: "Mains restored",
+    33: "Low battery", 34: "Battery restored",
+    35: "Electrical board fault", 36: "Electrical board recovery",
+    37: "Successful periodic communication test",
+    55: "Security connection error",
+    58: "GPRS fault", 59: "LAN fault",
+    60: "GPRS restored", 61: "LAN restored",
+    63: "Receiver tamper", 64: "Receiver tamper recovery",
+    65: "Wireless peripheral alarm", 66: "Wireless peripheral recovery",
+    67: "Wireless peripheral low battery", 68: "Wireless battery recovery",
+    69: "Receiver warning", 70: "Receiver OK",
+    71: "Wireless peripheral fault", 72: "Wireless peripheral recovery",
+    75: "Battery test failure", 76: "Battery test success",
+}
 
 
 class CloudError(Exception):
@@ -23,6 +40,27 @@ class CloudError(Exception):
 
 class AuthError(CloudError):
     pass
+
+
+class SessionExpired(AuthError):
+    pass
+
+
+def classify_response(status, value, authenticated):
+    code = str(value.get("error")) if isinstance(value, dict) else ""
+    if code in ("401101", "401102", "401103"):
+        raise AuthError("Account authorization rejected: " + code)
+    if code in ("400112", "401100"):
+        if authenticated:
+            raise SessionExpired("Session rejected: " + code)
+        raise AuthError("Login rejected: " + code)
+    if status in (401, 403):
+        raise AuthError("Authorization rejected")
+    if not 200 <= status < 300:
+        raise CloudError(f"HTTP {status}")
+    if not isinstance(value, dict) or value.get("error"):
+        raise CloudError("Invalid or rejected response")
+    return value
 
 
 async def close_socket(sio, session, graceful):
@@ -117,27 +155,27 @@ class CloudClient:
         headers = {"Authorization": "Bearer " + self._token} if self._token else {}
         async with session.request(method, BASE + path, headers=headers,
                                    json=body, allow_redirects=False) as response:
-            if response.status in (401, 403):
-                raise AuthError(f"{path}: HTTP {response.status}")
-            if not 200 <= response.status < 300:
-                raise CloudError(f"{path}: HTTP {response.status}")
             try:
                 value = await response.json()
             except (ValueError, aiohttp.ContentTypeError):
-                raise CloudError(f"{path}: invalid JSON") from None
-            if not isinstance(value, dict) or value.get("error"):
-                raise CloudError(f"{path}: rejected response")
-            return value
+                value = None
+            return classify_response(response.status, value, bool(self._token))
 
     async def _snapshot(self, session):
         value = await self._request(session, "GET", "/user/userInfo")
         systems = value.get("systems")
         if not isinstance(systems, list):
             raise CloudError("Missing systems")
+        token = value.get("token")
+        if isinstance(token, str) and token and token != self._token:
+            self._token = token
+            self.stats["token_rotations"] += 1
         return systems
 
     async def _history(self, session):
         for serial, panel in self.state.snapshot().items():
+            if registration_status(panel) != "registered":
+                continue
             for section in panel["sections"]:
                 key = (serial, section)
                 try:
@@ -286,8 +324,10 @@ class CloudClient:
             raise RuntimeError("Cloud client already running")
         self._running = True
         self._backoff.reset()
+        session_retry_used = False
         try:
             while True:
+                attempt_start = monotonic()
                 self.cleanup_error = None
                 self.retry_in = None
                 try:
@@ -296,6 +336,20 @@ class CloudClient:
                     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20),
                                                      trust_env=False) as session:
                         await self._connection(session)
+                except SessionExpired:
+                    # One reauthentication per five-minute stability window.
+                    if monotonic() - attempt_start >= 300:
+                        session_retry_used = False
+                    if session_retry_used:
+                        self.last_error = "Repeated session rejection; stopped"
+                        self.callback(self)
+                        raise
+                    session_retry_used = True
+                    self.stats["session_reauthentications"] += 1
+                    self.last_error = "Session rejected; reauthenticating"
+                    self.retry_in = 5
+                    self.callback(self)
+                    await asyncio.sleep(5)
                 except AuthError:
                     self.last_error = f"{self.stage}: authorization failed"
                     self.callback(self)
