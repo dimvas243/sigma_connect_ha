@@ -6,10 +6,13 @@ from homeassistant.const import UnitOfTime
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.const import UnitOfElectricPotential
 
-from .const import DOMAIN
+from .const import DOMAIN, CONF_CONNECTION_MODE, MODE_CLOUD
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    if entry.data.get(CONF_CONNECTION_MODE) == MODE_CLOUD:
+        from .cloud_entities import async_setup_cloud_platform
+        return await async_setup_cloud_platform(entry, coordinator, async_add_entities, "sensor")
     if getattr(coordinator, "native_tcp", False) is True or getattr(coordinator, "partition_ids", ("1",)) == ("1", "2"):
         return await _async_setup_partition_sensors(hass, entry, async_add_entities)
     sensors = []

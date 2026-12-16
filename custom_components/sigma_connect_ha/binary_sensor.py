@@ -3,12 +3,15 @@ from homeassistant.components.binary_sensor import BinarySensorDeviceClass, Bina
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.entity import EntityCategory
 
-from .const import DOMAIN
+from .const import DOMAIN, CONF_CONNECTION_MODE, MODE_CLOUD
 from .tcp_entity import panel_device_info, partition_device_info, zone_unique_id
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    if entry.data.get(CONF_CONNECTION_MODE) == MODE_CLOUD:
+        from .cloud_entities import async_setup_cloud_platform
+        return await async_setup_cloud_platform(entry, coordinator, async_add_entities, "binary_sensor")
     entities = []
     for partition in coordinator.partition_ids:
         part = coordinator.data if partition == "1" else coordinator.data.get("partition_2", {})

@@ -1,0 +1,117 @@
+{
+  "title": "Sigma Alarm",
+  "config": {
+    "step": {
+      "local": {
+        "title": "Connect to Sigma Alarm",
+        "description": "Enter the IP address and credentials for your Sigma alarm panel.",
+        "data": {
+          "host": "IP Address",
+          "username": "Username",
+          "password": "Web Interface Password",
+          "pin": "Alarm PIN – Partition 1",
+          "partition_2_pin": "Alarm PIN – Partition 2",
+          "native_tcp": "Native TCP (experimental)",
+          "tcp_interval": "Native TCP polling interval (seconds)",
+          "partition_1_name": "Partition 1 device name",
+          "partition_2_name": "Partition 2 device name",
+          "tcp_http_power": "HTTP power monitoring (experimental)"
+        },
+        "data_description": {
+          "partition_2_pin": "Optional. For native TCP, leave empty to discover partitions accessible with the first PIN. Enter a different valid PIN only for independent partition access (experimental).",
+          "native_tcp": "Use port 5052. Supports a shared keypad PIN or separate partition PINs (experimental).",
+          "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
+          "partition_1_name": "Native TCP only. Leave empty for the default name.",
+          "partition_2_name": "Native TCP only. Leave empty for the default name.",
+          "tcp_http_power": "Native TCP only. Temporarily disconnect TCP to read battery and AC via HTTP every 60 seconds, then reconnect. Alarm monitoring pauses during the read. Leave disabled unless verified."
+        }
+      },
+      "user": {
+        "title": "Connection method",
+        "description": "Choose how to connect to your Sigma alarm.",
+        "menu_options": {
+          "local": "Local (HTTP or native TCP)",
+          "cloud": "Sigma Cloud (experimental)"
+        }
+      },
+      "cloud": {
+        "title": "Sigma Cloud account",
+        "description": "Use the account from the S-Mobile app. Cloud mode does not need a local IP address or keypad PIN.",
+        "data": {
+          "cloud_email": "Email",
+          "password": "Password"
+        }
+      },
+      "cloud_panels": {
+        "title": "Select alarm panels",
+        "description": "Select the registered panels to monitor in Home Assistant. All visible partitions and zones will be discovered automatically.",
+        "data": {
+          "cloud_panels": "Panels"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect Sigma Cloud",
+        "description": "Enter your updated account password.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "invalid_tcp_interval": "Enter a finite interval between 1 and 60 seconds.",
+      "invalid_auth": "Invalid email or password.",
+      "invalid_cloud_panels": "Select at least one available panel that is not configured in another cloud entry."
+    },
+    "abort": {
+      "already_configured": "This alarm is already configured.",
+      "no_cloud_panels": "No registered unconfigured panels were found.",
+      "reauth_not_supported": "Reauthentication is not supported for this connection mode.",
+      "reauth_successful": "Reauthentication successful.",
+      "cloud_dependencies": "Cloud mode requires the legacy Socket.IO and Engine.IO versions. They are unavailable or conflict with installed packages; existing packages have not been downgraded."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Settings",
+        "description": "Configure your Sigma Alarm integration.",
+        "data": {
+          "pin": "Alarm PIN – Partition 1",
+          "update_interval": "Status Check Interval (seconds)",
+          "enable_analytics": "Send Anonymous Usage Statistics",
+          "partition_2_pin": "Alarm PIN – Partition 2",
+          "native_tcp": "Native TCP (experimental)",
+          "tcp_interval": "Native TCP polling interval (seconds)",
+          "partition_1_name": "Partition 1 device name",
+          "partition_2_name": "Partition 2 device name",
+          "tcp_http_power": "HTTP power monitoring (experimental)"
+        },
+        "data_description": {
+          "partition_2_pin": "Optional. For native TCP, leave empty to discover partitions accessible with the first PIN. Enter a different valid PIN only for independent partition access (experimental).",
+          "native_tcp": "Use port 5052. Supports a shared keypad PIN or separate partition PINs (experimental).",
+          "tcp_interval": "Native TCP only. Seconds per complete sweep of all partitions (1–60, default 2). Shorter intervals increase traffic.",
+          "partition_1_name": "Native TCP only. Leave empty for the default name.",
+          "partition_2_name": "Native TCP only. Leave empty for the default name.",
+          "tcp_http_power": "Native TCP only. Temporarily disconnect TCP to read battery and AC via HTTP every 60 seconds, then reconnect. Alarm monitoring pauses during the read. Leave disabled unless verified."
+        }
+      },
+      "cloud_options": {
+        "title": "Cloud panels",
+        "description": "Select which registered panels to expose in Home Assistant.",
+        "data": {
+          "cloud_panels": "Panels"
+        }
+      }
+    },
+    "error": {
+      "invalid_tcp_interval": "Enter a finite interval between 1 and 60 seconds.",
+      "invalid_cloud_panels": "Select at least one available panel that is not configured in another cloud entry."
+    },
+    "abort": {
+      "cannot_connect": "Could not connect to Sigma Cloud. Reload or reauthenticate the integration.",
+      "no_cloud_panels": "No registered panels are available.",
+      "cloud_dependencies": "Cloud mode requires the legacy Socket.IO and Engine.IO versions. They are unavailable or conflict with installed packages; existing packages have not been downgraded."
+    }
+  }
+}

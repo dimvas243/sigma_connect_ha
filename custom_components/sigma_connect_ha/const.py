@@ -34,3 +34,9 @@ MIN_TCP_INTERVAL = 1.0
 MAX_TCP_INTERVAL = 60.0
 CONF_PARTITION_1_NAME = "partition_1_name"
 CONF_PARTITION_2_NAME = "partition_2_name"
+
+# Cloud entries are separate from existing local HTTP/TCP entries.
+CONF_CONNECTION_MODE = "connection_mode"
+MODE_CLOUD = "cloud"
+CONF_CLOUD_EMAIL = "cloud_email"
+CONF_CLOUD_PANELS = "cloud_panels"

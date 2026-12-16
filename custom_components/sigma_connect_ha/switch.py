@@ -2,12 +2,15 @@
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, CONF_CONNECTION_MODE, MODE_CLOUD
 from .tcp_entity import partition_device_info, zone_unique_id
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    if entry.data.get(CONF_CONNECTION_MODE) == MODE_CLOUD:
+        from .cloud_entities import async_setup_cloud_platform
+        return await async_setup_cloud_platform(entry, coordinator, async_add_entities, "switch")
     entities = []
     for partition in coordinator.partition_ids:
         data = coordinator.data if partition == "1" else coordinator.data.get("partition_2", {})

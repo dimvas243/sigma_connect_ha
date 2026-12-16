@@ -5,7 +5,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers import config_validation as cv 
 
-from .const import DOMAIN
+from .const import DOMAIN, CONF_CONNECTION_MODE, MODE_CLOUD
 from .coordinator import SigmaCoordinator
 
 PLATFORMS = ["sensor", "alarm_control_panel"]
@@ -20,6 +20,15 @@ async def async_setup(hass: HomeAssistant, _: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Create the config‑entry and a device so the tile is shown."""
+    if entry.data.get(CONF_CONNECTION_MODE) == MODE_CLOUD:
+        from homeassistant.exceptions import ConfigEntryError
+        from .cloud_dependencies import async_ensure_cloud_dependencies, CloudDependencyError
+        try:
+            await async_ensure_cloud_dependencies(hass)
+        except CloudDependencyError as exc:
+            raise ConfigEntryError(str(exc)) from exc
+        from .cloud_setup import async_setup_cloud_entry
+        return await async_setup_cloud_entry(hass, entry)
     from homeassistant.loader import async_get_integration
 
     integration = await async_get_integration(hass, "sigma_connect_ha")
@@ -78,6 +87,9 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if entry.data.get(CONF_CONNECTION_MODE) == MODE_CLOUD:
+        from .cloud_setup import async_unload_cloud_entry
+        return await async_unload_cloud_entry(hass, entry)
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
     native_tcp = getattr(coordinator, "native_tcp", False) is True
     platforms = PLATFORMS + ["switch", "binary_sensor"] if native_tcp else PLATFORMS

@@ -207,6 +207,33 @@ Disable it anytime from the "Enable analytics reporting" option in settings.
 
 ## Development & Testing
 
+### Experimental Sigma Cloud setup
+
+On the cloud development branch, add Sigma Alarm in Home Assistant and choose
+**Sigma Cloud (experimental)**. Enter the S-Mobile account email and password,
+then select one or more discovered registered panels. Cloud mode uses a single
+account connection and does not require the panel's IP address or PIN.
+Local HTTP and native TCP remain separate connection choices.
+
+The integration creates alarm controls, generic zone binary sensors, zone
+bypass switches, arming-readiness indicators, connectivity and historical
+diagnostic sensors. Shared zones retain each partition membership. Entity
+identities are independent of labels; existing local entities are not migrated
+or replaced. Panel selection can be changed through the cloud entry's options.
+
+Cloud mode requires the legacy Socket.IO 4.6.1 and Engine.IO 3.14.2 Python
+packages. The setup checks them only for cloud entries and refuses to downgrade
+an already installed incompatible version. Do not manually force a downgrade
+on a Home Assistant installation with other integrations. The packages are
+shared within HA, so compatibility should be tested on a non-production
+installation first.
+
+Cloud commands use the configured account and HA access permissions, not
+a panel PIN, and require a matching cloud state update. Historical mains and
+battery diagnostic sensors are event-based, not live power/voltage telemetry.
+Battery voltage, hybrid transport, diagnostic persistence across restarts
+and cloud on-demand history queries are not included in this experimental mode.
+
 ### Sigma Cloud diagnostic credentials
 
 The experimental cloud scripts can share one local login file. From the repository root:
