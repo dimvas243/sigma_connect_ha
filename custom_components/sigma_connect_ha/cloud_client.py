@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 import aiohttp
 import socketio
+from engineio import client as engineio_registry
 
 from .cloud_state import CloudState, StateError
 
@@ -22,6 +23,50 @@ class CloudError(Exception):
 
 class AuthError(CloudError):
     pass
+
+
+async def close_socket(sio, session, graceful):
+    """Retire one legacy socket and its owned HTTP session.
+
+    Engine.IO 3.14.2 closes even externally supplied sessions in _reset.
+    Its ping loop can swallow cancellation while connected, so change state
+    before cancelling. Never reuse this session for the next attempt.
+    """
+    engine = sio.eio
+    error = None
+    if graceful and (sio.connected or engine.state == "connected"):
+        try:
+            await asyncio.wait_for(sio.disconnect(), 3)
+        except Exception as exc:
+            error = type(exc).__name__
+    engine.state = "disconnecting"
+    sio.connected = False
+    tasks = {getattr(engine, name, None) for name in
+             ("read_loop_task", "write_loop_task", "ping_loop_task")}
+    tasks.discard(None)
+    tasks.discard(asyncio.current_task())
+    if engine.ping_loop_event:
+        engine.ping_loop_event.set()
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    # Closing the connector aborts in-flight websocket and polling I/O.
+    await session.close()
+    if tasks:
+        _, pending = await asyncio.wait(tasks, timeout=3)
+        for task in tasks - pending:
+            if not task.cancelled():
+                task.exception()
+        if pending:
+            error = "BackgroundTasksPending"
+            for task in pending:
+                task.cancel()
+    engine.state = "disconnected"
+    try:
+        engineio_registry.connected_clients.remove(engine)
+    except ValueError:
+        pass
+    return error
 
 
 class CloudClient:
@@ -45,6 +90,9 @@ class CloudClient:
         self.history = {}
         self.history_fresh = {}
         self.last_error = None
+        self.stage = "idle"
+        self.retry_in = None
+        self.cleanup_error = None
         self._running = False
         self._token = None
 
@@ -95,6 +143,7 @@ class CloudClient:
 
     async def _connection(self, session):
         self._token = None
+        self.stage = "login"
         login = await self._request(session, "POST", "/user/login/",
                                     {"email": self.email, "password": self.password, "e": "1"})
         token = login.get("token")
@@ -108,19 +157,27 @@ class CloudClient:
         pending = []
         buffering = True
         invalid = False
+        retired = False
+        healthy = False
 
         @sio.event
         async def connect():
-            ready.set()
+            if not retired:
+                ready.set()
 
         @sio.event
         async def disconnect():
-            self.state.connected = False
-            stopped.set()
+            if not retired:
+                self.state.connected = False
+                self.history_fresh.clear()
+                stopped.set()
+                self.callback(self)
 
         @sio.on("changestructure")
         async def structure(*args):
             nonlocal invalid
+            if retired:
+                return
             invalid = True
             self.state.connected = False
             stopped.set()
@@ -128,6 +185,8 @@ class CloudClient:
         @sio.on("change")
         async def change(data):
             nonlocal invalid
+            if retired or stopped.is_set():
+                return
             self.stats["push_messages"] += 1
             if buffering:
                 if len(pending) >= 4096:
@@ -146,9 +205,11 @@ class CloudClient:
                 stopped.set()
 
         try:
+            self.stage = "socket_connect"
             await asyncio.wait_for(sio.connect(BASE + "?" + urlencode({"token": token})), 15)
             await asyncio.wait_for(ready.wait(), 15)
             # Subscribe first to avoid losing updates during the snapshot.
+            self.stage = "snapshot"
             self.state.replace(await self._snapshot(session))
             for data in pending:
                 self.state.apply(data)
@@ -159,36 +220,48 @@ class CloudClient:
             self.state.connected = True
             self.stats["connections"] += 1
             self.last_error = None
+            self.retry_in = None
+            self.stage = "connected"
             self.callback(self)
             next_metadata = monotonic() + self.metadata_interval
             next_history = monotonic()
             while not stopped.is_set():
                 now = monotonic()
                 if now >= next_metadata:
+                    self.stage = "metadata"
                     self.state.update_metadata(await self._snapshot(session))
+                    self.stage = "connected"
                     self.stats["metadata_requests"] += 1
                     next_metadata = monotonic() + self.metadata_interval
                     self.callback(self)
                 if stopped.is_set():
                     break
                 if now >= next_history:
+                    self.stage = "history"
                     await self._history(session)
+                    self.stage = "connected"
                     next_history = monotonic() + self.history_interval
                     self.callback(self)
                 try:
                     await asyncio.wait_for(stopped.wait(), 1)
                 except asyncio.TimeoutError:
                     pass
+            self.stage = "socket_lost"
             raise CloudError("Socket disconnected or structure changed")
+        except asyncio.CancelledError:
+            healthy = self.state.connected and not stopped.is_set()
+            raise
         finally:
+            retired = True
             self.state.connected = False
             self.history_fresh.clear()
-            try:
-                if sio.connected or sio.eio.state != "disconnected":
-                    await asyncio.wait_for(sio.disconnect(), 5)
-            except Exception:
-                self.stats["cleanup_failures"] += 1
             self.callback(self)
+            self.cleanup_error = await close_socket(sio, session, graceful=healthy)
+            if self.cleanup_error:
+                self.stats["cleanup_failures"] += 1
+                self.callback(self)
+            else:
+                self.stats["cleanups"] += 1
 
     async def run(self):
         if self._running:
@@ -196,27 +269,31 @@ class CloudClient:
         self._running = True
         delay = 5
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20),
-                                             trust_env=False) as session:
-                while True:
-                    began = monotonic()
-                    try:
+            while True:
+                began = monotonic()
+                self.cleanup_error = None
+                self.retry_in = None
+                try:
+                    # Engine.IO 3 owns and closes its supplied HTTP session.
+                    # Allocate a fresh session for every connection attempt.
+                    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20),
+                                                     trust_env=False) as session:
                         await self._connection(session)
-                    except AuthError:
-                        # Explicit authorization failures stop rather than hammering login.
-                        self.last_error = "Authorization failed"
-                        self.callback(self)
-                        raise
-                    except (CloudError, StateError, aiohttp.ClientError,
-                            socketio.exceptions.ConnectionError, TimeoutError):
-                        self.stats["failures"] += 1
-                        self.last_error = "Connection or synchronization failed"
-                        if monotonic() - began >= 120:
-                            delay = 5
-                        self.stats["retries"] += 1
-                        self.callback(self)
-                        await asyncio.sleep(delay)
-                        delay = min(delay * 2, 120)
+                except AuthError:
+                    self.last_error = f"{self.stage}: authorization failed"
+                    self.callback(self)
+                    raise
+                except (CloudError, StateError, aiohttp.ClientError,
+                        socketio.exceptions.ConnectionError, TimeoutError) as exc:
+                    self.stats["failures"] += 1
+                    self.last_error = f"{self.stage}: {type(exc).__name__}"
+                    if monotonic() - began >= 120:
+                        delay = 5
+                    self.stats["retries"] += 1
+                    self.retry_in = delay
+                    self.callback(self)
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 120)
         finally:
             self._token = None
             self.state.connected = False
