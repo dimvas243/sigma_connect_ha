@@ -1,7 +1,7 @@
 """Interactive cloud command probe. Dry-run unless --execute is supplied."""
 import argparse
 import asyncio
-from getpass import getpass
+from cloud_credentials import add_credentials_argument, read_credentials, CredentialError
 from pathlib import Path
 import sys
 import types
@@ -19,8 +19,7 @@ async def prompt(label):
 
 
 async def main(args):
-    email = input("Sigma Cloud email: ")
-    password = getpass("Sigma Cloud password: ")
+    email, password = read_credentials(args.credentials)
     ready = asyncio.Event()
     client = CloudClient(email, password,
                          lambda c: ready.set() if c.state.connected else None)
@@ -67,6 +66,7 @@ async def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    add_credentials_argument(parser)
     parser.add_argument("action", choices=("arm_away", "arm_home", "disarm", "bypass", "restore"))
     parser.add_argument("--execute", action="store_true", help="Enable live command after confirmation")
     try:
@@ -74,7 +74,7 @@ if __name__ == "__main__":
     except CommandUncertain:
         print("Outcome uncertain; verify in the official app before trying again.", file=sys.stderr)
         sys.exit(2)
-    except CommandError as exc:
+    except (CommandError, CredentialError) as exc:
         print(f"Refused: {exc}", file=sys.stderr)
         sys.exit(1)
     except (Exception, KeyboardInterrupt) as exc:

@@ -2,7 +2,7 @@
 """Read-only S-Mobile Cloud connectivity experiment (isolated from HA)."""
 import argparse
 import asyncio
-from getpass import getpass
+from cloud_credentials import add_credentials_argument, read_credentials, CredentialError
 from importlib.metadata import version, PackageNotFoundError
 import json
 from collections import Counter
@@ -243,17 +243,18 @@ def check_dependencies():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    add_credentials_argument(parser)
     parser.add_argument("--duration", type=float, default=120)
     args = parser.parse_args()
     if not 0 < args.duration <= 3600:
         parser.error("duration must be between 0 and 3600 seconds")
     try:
         check_dependencies()
-        asyncio.run(run(input("Sigma Cloud email: ").strip(),
-                        getpass("Sigma Cloud password: "), args.duration))
+        email, password = read_credentials(args.credentials)
+        asyncio.run(run(email, password, args.duration))
     except KeyboardInterrupt:
         print("Stopped")
-    except ProbeError as exc:
+    except (ProbeError, CredentialError) as exc:
         print(str(exc))
         return 1
     except Exception as exc:

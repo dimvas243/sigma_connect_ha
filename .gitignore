@@ -29,3 +29,6 @@ dist/
 home-assistant.log
 home-assistant_v2.db
 
+
+# Local Sigma Cloud test credentials (never commit)
+.sigma-cloud-credentials.json

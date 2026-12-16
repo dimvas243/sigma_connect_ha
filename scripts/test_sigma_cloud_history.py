@@ -5,7 +5,7 @@ import asyncio
 from collections import Counter
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
-from getpass import getpass
+from cloud_credentials import add_credentials_argument, read_credentials, CredentialError
 import re
 import json
 from time import monotonic
@@ -239,6 +239,7 @@ async def run(args, email, password):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    add_credentials_argument(parser)
     parser.add_argument("--panel", type=int, choices=range(1, 100), help="Snapshot panel index")
     parser.add_argument("--kind", choices=("events", "actions", "both"), default="both")
     parser.add_argument("--date", type=lambda s: date.fromisoformat(s).isoformat(),
@@ -257,12 +258,11 @@ def main():
     if args.local_date_only and not args.date:
         parser.error("--local-date-only requires --date")
     try:
-        return asyncio.run(run(args, input("Sigma Cloud email: ").strip(),
-                               getpass("Sigma Cloud password: ")))
+        return asyncio.run(run(args, *read_credentials(args.credentials)))
     except KeyboardInterrupt:
         log("Stopped")
         return 130
-    except ProbeError as exc:
+    except (ProbeError, CredentialError) as exc:
         log(str(exc))
         return 1
     except Exception as exc:

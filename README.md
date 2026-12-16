@@ -207,6 +207,21 @@ Disable it anytime from the "Enable analytics reporting" option in settings.
 
 ## Development & Testing
 
+### Sigma Cloud diagnostic credentials
+
+The experimental cloud scripts can share one local login file. From the repository root:
+
+```bash
+install -m 600 .sigma-cloud-credentials.example.json .sigma-cloud-credentials.json
+nano .sigma-cloud-credentials.json
+```
+
+Set your Sigma Cloud email and password in the JSON file. The file is ignored by Git; it contains plaintext credentials, so keep it private. Do not copy the template over an existing credentials file.
+
+The connection, history, reliability and command probes automatically read this file. If it is absent, they prompt as before. Use `--credentials /path/to/private.json` to select another private file (keep it outside the repository). File permissions must exclude group and other users on POSIX systems.
+
+Live commands still require `--execute` and an explicit confirmation; saved credentials do not authorize a panel command automatically.
+
 ### Running the tests
 
 Requires Python 3.11 or newer.

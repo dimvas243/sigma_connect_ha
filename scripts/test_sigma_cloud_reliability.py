@@ -2,7 +2,7 @@
 """Exercise reusable cloud client without importing Home Assistant."""
 import argparse
 import asyncio
-from getpass import getpass
+from cloud_credentials import add_credentials_argument, read_credentials, CredentialError
 from pathlib import Path
 import sys
 import types
@@ -41,8 +41,7 @@ async def run(args):
                 f"retry_in={current[3]}; cleanup_error={current[4]}; panels={summary}")
             previous = current
 
-    client = CloudClient(input("Sigma Cloud email: ").strip(),
-                         getpass("Sigma Cloud password: "), report)
+    client = CloudClient(*read_credentials(args.credentials), report)
     try:
         await asyncio.wait_for(client.run(), args.duration)
     except asyncio.TimeoutError:
@@ -57,6 +56,7 @@ async def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    add_credentials_argument(parser)
     parser.add_argument("--duration", type=int, default=300)
     args = parser.parse_args()
     if not 1 <= args.duration <= 86400:
@@ -64,6 +64,9 @@ def main():
     try:
         check_dependencies()
         return asyncio.run(run(args))
+    except CredentialError as exc:
+        log(str(exc))
+        return 1
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
