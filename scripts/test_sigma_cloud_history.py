@@ -17,6 +17,7 @@ ICONS = {
     31: "Mains power failure", 32: "Mains power restored",
     33: "Low battery", 34: "Battery restored",
     35: "Electrical board fault", 36: "Electrical board recovery",
+    37: "Successful periodic communication test",
     58: "GPRS connection problem", 59: "LAN connection problem",
     60: "GPRS connection restored", 61: "LAN connection restored",
     67: "Wireless peripheral low battery", 68: "Wireless peripheral battery restored",
