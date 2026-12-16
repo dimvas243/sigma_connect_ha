@@ -38,6 +38,33 @@ def detection_age(panel, now=None):
         return None
 
 
+ALARM_STATES = {
+    "000": "disarmed",
+    "001": "armed_away", "011": "armed_away", "100": "armed_away",
+    "010": "armed_home", "101": "armed_home", "110": "armed_home",
+    "111": "armed_home",
+}
+
+
+def alarm_state(section):
+    alarm = str(section.get("alarm"))
+    if alarm == "1":
+        return "triggered"
+    if alarm != "2":
+        return None
+    return ALARM_STATES.get(section.get("state"))
+
+
+def arming_ready(section, perimeter=False):
+    value = str(section.get("readyperimarm" if perimeter else "readyfullarm"))
+    return {"1": True, "2": False}.get(value)
+
+
+def registration_status(panel):
+    return {"1": "registered", "2": "pending", "-1": "rejected",
+            "-2": "structure_mismatch"}.get(str(panel.get("status")), "unknown")
+
+
 class CloudState:
     def __init__(self):
         self._panels = {}
@@ -49,6 +76,10 @@ class CloudState:
     def replace(self, systems):
         panels = indexed(systems, "serial_number")
         for panel in panels.values():
+            if registration_status(panel) != "registered":
+                panel["sections"] = {}
+                panel["pgms"] = {}
+                continue
             panel["sections"] = indexed(panel.get("sections"), "id")
             for section in panel["sections"].values():
                 section["zones"] = indexed(section.get("zones", []), "id")
@@ -61,6 +92,8 @@ class CloudState:
             raise StateError("Panel structure changed")
         candidate = deepcopy(self._panels)
         for key, panel in incoming.items():
+            if registration_status(panel) != registration_status(candidate[key]):
+                raise StateError("Panel registration changed")
             for field in ("lastDetect", "status"):
                 if field in panel:
                     candidate[key][field] = panel[field]
@@ -74,6 +107,8 @@ class CloudState:
         key = identifier(message.get("serial_number"))
         if key not in self._panels:
             raise StateError("Unknown panel")
+        if registration_status(self._panels[key]) != "registered":
+            return False
         changes = message.get("changes")
         if not isinstance(changes, dict):
             raise StateError("Invalid changes")
